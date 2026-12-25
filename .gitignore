@@ -26,6 +26,7 @@ inventory/*_anchors.json
 
 # data the apps make (see core/data_dir.py): web-app runs, topical maps
 runs/
+site_runs/
 maps/
 interlinking_app/topic_test/
 

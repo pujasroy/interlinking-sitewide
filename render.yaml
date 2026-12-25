@@ -1,40 +1,15 @@
-# Render (render.com -> New -> Blueprint -> pick this repo). Two separate free services:
+# Render (render.com -> New -> Blueprint -> pick this repo). One service, with its own name so it never
+# collides with the original repo's "topic-maps" and "interlinking" services:
 #
-#   topic-maps     map_app/: the topical-map app on its own - enter any website, get its map.
-#                  Netlify serves map_app/web/ and forwards /api/* here - keep the name, the URL
-#                  is in map_app/web/netlify.toml.
-#   interlinking   interlinking_app/: the topical map + interlinking app - paste a post + the
-#                  site's domain -> where it fits in the map -> before / after with cluster links
-#                  and paragraph matches
-# Both build the same Dockerfile (top folder); APP_DIR says which folder's server.py to run.
+#   sitewide-interlinking   interlinking_app/: one post, or a whole website (/site)
 #
-# topic-maps is on the FREE plan: it sleeps after ~15 min unused and forgets its maps and running
-# jobs when it restarts (its page waits for it to wake and offers to rebuild a map).
-# interlinking is on the paid STARTER plan (~$7/month) with a 1 GB disk (~$0.25/month) at /data:
-# it never sleeps, and everything it learns - each site's pages and titles, topical maps, every Jev
-# and MiniMax answer, saved runs - is kept on the disk (ENGINE_DATA=/data, see core/data_dir.py),
-# so a site is paid for once, for every user, across restarts and deploys. With a disk, a deploy
-# has a short gap (under a minute) while the new version starts.
+# On the paid STARTER plan (~$7/month) with a 1 GB disk (~$0.25/month) at /data: it never sleeps, and
+# everything it learns - pages and titles, topical maps, every Jev and MiniMax answer, saved runs - is
+# kept on the disk (ENGINE_DATA=/data, see core/data_dir.py). A website run takes from minutes to many
+# hours, so it needs a server that stays on; after a restart or deploy, press Continue.
 services:
   - type: web
-    name: topic-maps
-    runtime: docker
-    plan: free
-    healthCheckPath: /api/config
-    envVars:
-      - key: APP_DIR
-        value: map_app
-      - key: TYPESAFE_API_KEY
-        sync: false          # you paste the value in Render's dashboard
-      - key: MINIMAX_API_KEY
-        sync: false
-      - key: APP_PASSWORD
-        sync: false          # optional - testers type it once
-      - key: MAX_PAGES_TO_FETCH
-        value: "1500"
-
-  - type: web
-    name: interlinking
+    name: sitewide-interlinking
     runtime: docker
     plan: starter            # paid: never sleeps, and can have a disk
     healthCheckPath: /api/config

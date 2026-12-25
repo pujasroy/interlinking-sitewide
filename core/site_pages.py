@@ -15,6 +15,7 @@ MAIN NAMES
   find_sitemaps(site, given)       the site's sitemap(s): robots.txt, then the usual addresses
   site_inventory(sitemaps, post_url)  [(url, page type)] for every page of the post's site and
                                    language version; junk (login, legal, archives...) left out
+  crawl_inventory(site)            the same for a site with no sitemap, by following its links
   detect_page(html, url, domain)   the post's url, title, meta description and article body
   article_body(soup)               the article itself, without nav / sidebars / footers / CTAs
   strip_internal_links(html, base, linkable)  the post without its internal links + those links
@@ -23,6 +24,7 @@ MAIN NAMES
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urldefrag, urljoin, urlparse
@@ -339,6 +341,58 @@ def site_inventory(sitemaps, post_url: str, path_prefix: Optional[str] = None, e
                 seen.add(norm(u))
                 out.setdefault(u, t)
     return list(out.items())
+
+
+# files a crawl never reads as pages
+_NOT_A_PAGE = re.compile(r"\.(pdf|jpe?g|png|gif|svg|webp|ico|css|js|json|xml|zip|gz|mp4|mp3|docx?|xlsx?|pptx?|woff2?)$", re.I)
+CRAWL_MAX_PAGES = int(os.environ.get("CRAWL_MAX_PAGES", "300"))
+
+
+def crawl_inventory(site: str, limit: int = 0, fetcher=None, say=None, workers: int = 6) -> List[Tuple[str, str]]:
+    """
+    [(url, page_type)] for a site with no sitemap: start at the home page and follow its internal
+    links, level by level, up to `limit` pages. Same rules as site_inventory: the site's own host,
+    junk and other languages left out. Listing pages ("/blog/") are read for their links, not listed.
+    """
+    import page_types
+    from concurrent.futures import ThreadPoolExecutor
+    fetcher, limit = fetcher or _fetch, limit or CRAWL_MAX_PAGES
+    lang = page_types.locale(site)
+    out: Dict[str, str] = {}
+    seen, level, read = {norm(site)}, [site + "/"], 0
+
+    def links(u):
+        try:
+            return u, [urldefrag(urljoin(u, a["href"].strip()))[0]
+                       for a in BeautifulSoup(fetcher(u), "html.parser").find_all("a", href=True)]
+        except Exception:
+            return u, None                       # dead or unreadable: not a page of the site
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while level and len(out) < limit and read < 2 * limit:
+            batch, level = level[:2 * limit - read], []
+            read += len(batch)
+            for u, found in pool.map(links, batch):
+                if found is None:
+                    continue
+                t = page_types.classify(u)
+                if t != "junk" and len(out) < limit:
+                    out[u] = t
+                for v in found:
+                    p = urlparse(v)
+                    if (p.scheme not in ("http", "https") or _host(v) != _host(site) or p.query or norm(v) in seen
+                            or _NOT_A_PAGE.search(p.path) or page_types.locale(v) != lang
+                            or (page_types.is_junk(v) and not _LISTING_PATH.search(p.path))):
+                        continue
+                    seen.add(norm(v))
+                    level.append(v)
+            if say:
+                say(f"No sitemap: following the site's own links - {len(out)} pages so far")
+    return list(out.items())
+
+
+# listing pages worth reading for their links ("/blog/", "/blog/page/2/", "/category/seo/")
+_LISTING_PATH = re.compile(r"/(blog|blogs|articles?|news|insights|posts?|resources|guides?|category|categories|page/\d+)(/|$)", re.I)
 
 
 _BLOCKS = ["p", "li", "td", "th", "blockquote", "figcaption", "h1", "h2", "h3", "h4", "h5", "h6", "div", "section"]

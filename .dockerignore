@@ -6,6 +6,7 @@ archive
 inventory
 maps
 runs
+site_runs
 jev_answer_cache.json
 jev_stage1_cache.json
 llm_proposal_cache.json

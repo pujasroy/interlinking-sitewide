@@ -4,13 +4,13 @@ A **test case** is any published post with its internal links stripped out.
 The links the editor originally placed are the answer key; we refresh the
 stripped post and score how close we get.
 
-**Run every command below from this folder** (`cd ~/Downloads/interlinking_engine/interlinking_app`).
+**Run every command below from this folder** (`cd ~/Downloads/interlinking_sitewide/interlinking_app`).
 The API keys are read from the `.env` in the top folder; caches and `inventory/` live there too.
 
 ## Run a case (one command, no server)
 
 ```bash
-cd ~/Downloads/interlinking_engine/interlinking_app      # keys come from ../.env
+cd ~/Downloads/interlinking_sitewide/interlinking_app      # keys come from ../.env
 python3 run_case.py tests/zapier-ai-orchestration --label v3
 open tests/zapier-ai-orchestration/report_v3.html
 ```

@@ -14,6 +14,10 @@
   <!-- Screen 1: paste the post -->
   <main id="screen-input" class="input-screen">
     <div class="input-col">
+      <nav class="modes" aria-label="What to link">
+        <a href="/" aria-current="page">One post</a>
+        <a href="/site">Whole website</a>
+      </nav>
       <h1>Refresh a post's internal links</h1>
       <p class="lede">Paste a post's HTML and the site it's published on. You'll see where the post sits in the
         site's topical map, then the post linked to its own topic cluster and to any other page it mentions.</p>
@@ -219,6 +223,7 @@
   </div>
 
   <script src="/static/d3.min.js"></script>
+  <script src="/static/shared.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

@@ -27,9 +27,14 @@ ENVIRONMENT (on the server - never in the browser)
 Everything learned about a site (inventory, titles, Jev answers, shortlists) is cached
 on disk, so a second run on the same site is faster and cheaper.
 
+A WHOLE WEBSITE (/site, site_run.py)
+  Enter a URL -> every page of the site goes through the same linking steps; suggestions per page.
+
 MAIN NAMES
   create_job / get_job   POST /api/jobs, GET /api/jobs/{id} (runs in a background thread)
   PastedSite             the wp_client stand-in for a pasted page
+  link_post              one post through the pipeline (used by a pasted post and by site_run.py)
+  read_site / link_site_page   what site_run.py needs: a site's pages, and one of them linked
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ import os
 import re
 import sys
 import threading
+import contextlib
 import contextvars
 import concurrent.futures as _futures
 import time
@@ -70,9 +76,10 @@ if os.environ.get("DEMO_MOCK") == "1":            # no MiniMax calls in the offl
         ([], None, None) if return_debug else []
 
 import copy                                       # noqa: E402
+import types                                      # noqa: E402
 
 import make_test_case as mtc                      # noqa: E402
-from site_pages import detect_page, find_sitemaps, site_root  # noqa: E402,F401  (core/site_pages.py)
+from site_pages import _BLOCKS, crawl_inventory, detect_page, find_sitemaps, site_root  # noqa: E402,F401  (core/site_pages.py)
 import topic_engine                               # noqa: E402
 import topic_maps as tm                           # noqa: E402
 
@@ -82,6 +89,7 @@ import pipeline                                   # noqa: E402
 import inbound                                    # noqa: E402
 import jev_linker                                 # noqa: E402
 import sitemap_source                             # noqa: E402
+import site_run                                   # noqa: E402
 from render_report import _ADDED_STYLE, _anchor_set, _highlight  # noqa: E402
 
 MAX_HTML_BYTES = 3_000_000
@@ -458,32 +466,8 @@ def _editor_keys(html: str, base: str, linkable: Dict[str, str]) -> set:
     return out
 
 
-def _run(job: Job):
-    t0 = time.time()
-    job.set("preparing", "Finding the article content (ignoring navigation, sidebars, footers, CTAs)...")
-    page = detect_page(job.html, job.page_url, job.domain)
-    site = f"{urlparse(page['url']).scheme or 'https'}://{urlparse(page['url']).netloc}"
-
-    job.set("preparing", f"Reading {urlparse(site).netloc}'s sitemap...")
-    sitemaps = find_sitemaps(site, job.sitemap_url)
-    typed = mtc.site_inventory(sitemaps, page["url"])          # whole site, typed, junk + other languages out
-    if not typed:
-        raise ValueError("The sitemap lists no pages from this site.")
-    linkable = {mtc.norm(u): u for u, _ in typed}
-    stripped, original = mtc.strip_internal_links(page["body_html"], page["url"], linkable,
-                                                  unwrap=not KEEP_EDITOR_LINKS)
-    editor_keys = _editor_keys(stripped, page["url"], linkable) if KEEP_EDITOR_LINKS else set()
-    job.saved.update({"page": page, "original": original})
-    job.result.update({
-        "post": {"url": page["url"], "title": page["title"]},
-        "before_html": _highlight(stripped, editor_keys, EDITOR_STYLE, EDITOR_TITLE),
-        "editor_links_kept": KEEP_EDITOR_LINKS,
-        "original_links": [{"anchor": g["anchor_text"], "url": g["resolved_url"]} for g in original],
-        "inventory_size": len(typed),
-    })
-    job.set("before_ready", (f"Kept the editor's {len(original)} internal links" if KEEP_EDITOR_LINKS else
-                             f"Removed {len(original)} internal links") + f". Site inventory: {len(typed):,} pages.")
-
+def read_pages(job, typed: List, site: str) -> List[Dict]:
+    """[{url, title, meta, outline, page_type}] for every page of the site (job: a Job or a site_run.SiteRun)."""
     # titles + meta descriptions, fetched once per URL (cached on disk per site)
     site_key = urlparse(site).netloc
     to_fetch = [u for u, _ in typed][:MAX_PAGES_TO_FETCH]
@@ -498,16 +482,12 @@ def _run(job: Job):
         m = metas.get(u, {})
         pages.append({"url": u, "title": m.get("title") or sitemap_source.slug_title(u),
                       "meta": m.get("meta", ""), "outline": m.get("outline", ""), "page_type": t})
-    # the post's own outline: where it fits in the map is judged from what it covers, not just its title
-    post_outline = sitemap_source.page_outline(job.html) if sitemap_source.OUTLINES else ""
-    post = {"url": page["url"], "title": page["title"], "meta": page["meta"], "content": stripped,
-            "outline": post_outline,
-            "page_type": "blog"}
-    wp = PastedSite(post, pages)
-    job.saved["wp"] = wp
+    return pages
 
+
+def site_map(job, host: str, site: str, pages: List[Dict], sitemaps: List[str]) -> Dict:
+    """The site's topical map: loaded, or built once."""
     # the site's topical map: loaded, or built once (the post is placed into it during linking)
-    host = urlparse(page["url"]).netloc.lower()
     lock = tm.host_lock(host)
     if not lock.acquire(blocking=False):  # another refresh of this site is building / updating its map
         job.set("mapping", f"Another refresh is working on {host}'s topical map - using it as soon as it's ready...")
@@ -521,13 +501,19 @@ def _run(job: Job):
                                                        "type": p["page_type"]} for p in pages], sitemaps)
     finally:
         lock.release()
-    before_map = copy.deepcopy(m)
-    job.result["map_before"] = map_view(before_map)
-    job.set("map_ready", f"Topical map: {len(m['broad'])} broad topics, {len(m['topics'])} subtopics, "
-                         f"{len(m['pages']):,} pages.")
+    return m
 
-    job.set("linking", "Placing your post in the map, then linking it to its cluster and, per paragraph, "
-                       "to any other page it mentions...")
+
+def before_links(page: Dict, linkable: Dict[str, str]):
+    """(the article to link, the editor's internal links in it, the (text, href) keys of those kept)"""
+    stripped, original = mtc.strip_internal_links(page["body_html"], page["url"], linkable,
+                                                  unwrap=not KEEP_EDITOR_LINKS)
+    return stripped, original, _editor_keys(stripped, page["url"], linkable) if KEEP_EDITOR_LINKS else set()
+
+
+def link_post(job: Job, page: Dict, wp: PastedSite, host: str, before_map: Dict, stripped: str, original: List[Dict],
+              editor_keys: set, t0: float) -> List[Dict]:
+    """Link one post: run the pipeline (dry), then put the edits, AFTER and the summary in job.result."""
     res = pipeline.refresh_internal_links(wp.post_id, wp, dry_run=True)
     job.saved["res"] = res
     if res.notes and not res.applied_edits:
@@ -605,6 +591,52 @@ def _run(job: Job):
             "mock": os.environ.get("DEMO_MOCK") == "1",
         },
     })
+    return edits
+
+
+def _run(job: Job):
+    t0 = time.time()
+    job.set("preparing", "Finding the article content (ignoring navigation, sidebars, footers, CTAs)...")
+    page = detect_page(job.html, job.page_url, job.domain)
+    site = f"{urlparse(page['url']).scheme or 'https'}://{urlparse(page['url']).netloc}"
+
+    job.set("preparing", f"Reading {urlparse(site).netloc}'s sitemap...")
+    sitemaps = find_sitemaps(site, job.sitemap_url)
+    typed = mtc.site_inventory(sitemaps, page["url"])          # whole site, typed, junk + other languages out
+    if not typed:
+        raise ValueError("The sitemap lists no pages from this site.")
+    linkable = {mtc.norm(u): u for u, _ in typed}
+    stripped, original, editor_keys = before_links(page, linkable)
+    job.saved.update({"page": page, "original": original})
+    job.result.update({
+        "post": {"url": page["url"], "title": page["title"]},
+        "before_html": _highlight(stripped, editor_keys, EDITOR_STYLE, EDITOR_TITLE),
+        "editor_links_kept": KEEP_EDITOR_LINKS,
+        "original_links": [{"anchor": g["anchor_text"], "url": g["resolved_url"]} for g in original],
+        "inventory_size": len(typed),
+    })
+    job.set("before_ready", (f"Kept the editor's {len(original)} internal links" if KEEP_EDITOR_LINKS else
+                             f"Removed {len(original)} internal links") + f". Site inventory: {len(typed):,} pages.")
+
+    pages = read_pages(job, typed, site)
+    # the post's own outline: where it fits in the map is judged from what it covers, not just its title
+    post_outline = sitemap_source.page_outline(job.html) if sitemap_source.OUTLINES else ""
+    post = {"url": page["url"], "title": page["title"], "meta": page["meta"], "content": stripped,
+            "outline": post_outline,
+            "page_type": "blog"}
+    wp = PastedSite(post, pages)
+    job.saved["wp"] = wp
+
+    host = urlparse(page["url"]).netloc.lower()
+    m = site_map(job, host, site, pages, sitemaps)
+    before_map = copy.deepcopy(m)
+    job.result["map_before"] = map_view(before_map)
+    job.set("map_ready", f"Topical map: {len(m['broad'])} broad topics, {len(m['topics'])} subtopics, "
+                         f"{len(m['pages']):,} pages.")
+
+    job.set("linking", "Placing your post in the map, then linking it to its cluster and, per paragraph, "
+                       "to any other page it mentions...")
+    edits = link_post(job, page, wp, host, before_map, stripped, original, editor_keys, t0)
     if inbound.ON:                        # so the page keeps checking for part 3 after "done"
         job.result["inbound"] = {"status": "running", "note": "Finding older posts that should link to this one..."}
     job.set("done", f"Done: {len(edits)} links added in {round(time.time() - t0)}s.")
@@ -670,6 +702,133 @@ def _inbound(job: "Job", page: Dict, linkable: Dict[str, str], pages: List[Dict]
 
 
 # --------------------------------------------------------------------------
+# A whole website (site_run.py): the site's pages, and one page linked with the steps above
+# --------------------------------------------------------------------------
+def _live_address(url: str) -> str:
+    """Where the site really lives ("frase.io" -> "https://www.frase.io"), following redirects."""
+    import requests
+    try:
+        r = requests.get(url, headers={"User-Agent": sitemap_source.UA}, timeout=20)
+        return site_root(r.url)
+    except Exception:
+        return url                             # find_sitemaps says what's wrong, if anything is
+
+
+def read_site(run) -> types.SimpleNamespace:
+    """Every page of the site with its title + meta, and the site's topical map."""
+    run.set("", f"Finding {run.id}'s pages...")
+    site = _live_address(run.url)
+    for k in list(sitemap_source._SITEMAP_CACHE):            # posts published since the last run must show up
+        if site_run.site_id(site) in k:
+            sitemap_source._SITEMAP_CACHE.pop(k, None)
+    try:
+        sitemaps = find_sitemaps(site, run.sitemap_url)
+        typed = mtc.site_inventory(sitemaps, site)
+    except Exception:
+        if run.sitemap_url:
+            raise ValueError("Couldn't read that sitemap. Check its address, or leave the box empty.")
+        sitemaps, typed = [], []
+    if not typed:
+        if run.sitemap_url:
+            raise ValueError("That sitemap lists no pages from this website.")
+        typed = crawl_inventory(site, say=lambda s: run.set("", s))
+    if not typed:
+        raise ValueError(f"Couldn't find any pages on {run.id}. Check the address, or add its sitemap URL.")
+    # the address the pages themselves use (www or not), so single refreshes share the same map and titles
+    hosts = [urlparse(u).netloc.lower() for u, _ in typed]
+    host = max(set(hosts), key=hosts.count)
+    site = f"{urlparse(typed[hosts.index(host)][0]).scheme}://{host}"
+    pages = read_pages(run, typed, site)
+    m = site_map(run, host, site, pages, sitemaps)
+    return types.SimpleNamespace(site=site, host=host, pages=pages, map=m,
+                                 linkable={mtc.norm(u): u for u, _ in typed})
+
+
+def link_site_page(job: Job, s: types.SimpleNamespace, entry: Dict, min_words: int) -> Dict:
+    """One page of the site, downloaded and linked exactly like a pasted post (its editor links are kept)."""
+    t0 = time.time()
+    try:
+        job.html = sitemap_source.fetch(entry["url"])
+    except Exception as exc:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+        raise site_run.PageUnreadable(f"The page didn't open ({f'error {code}' if code else type(exc).__name__})")
+    if len(job.html.encode("utf-8")) > MAX_HTML_BYTES:
+        raise site_run.PageUnreadable("The page's HTML is over 3 MB")
+    page = detect_page(job.html, entry["url"], s.site)
+    stripped, original, editor_keys = before_links(page, s.linkable)
+    nodes = {n.node_id: n.text for n in pipeline.parse_post(stripped).nodes}
+    if sum(len(t.split()) for t in nodes.values()) < min_words:
+        raise site_run.PageTooShort("Too little text in the page to link")
+    # title, meta and type as the inventory has them: a page that differed would look edited to every other run
+    post = {**entry, "content": stripped}
+    edits = link_post(job, page, PastedSite(post, s.pages), s.host, s.map, stripped, original, editor_keys, t0)
+    soup = BeautifulSoup(job.result["after_html_clean"], "html.parser")
+    for e in edits:
+        e["paragraph"] = nodes.get(e["node"], "")
+        e["context"] = _in_paragraph(soup, e["anchor"], e["url"])
+    stats = job.saved["res"].jev_stats
+    return {"url": entry["url"], "title": entry["title"], "suggestions": edits, "existing_links": len(original),
+            "after_html": job.result["after_html"], "after_html_clean": job.result["after_html_clean"],
+            "notes": job.result["notes"], "cluster": job.result["cluster"].get("note", ""),
+            "incomplete": bool(stats and getattr(stats, "minimax_failed", None)),
+            "jev_cost": stats.cost if stats else 0.0}
+
+
+def _in_paragraph(soup, anchor: str, url: str, around: int = 220) -> Dict[str, str]:
+    """The words before and after a suggested link, as the paragraph would read with it."""
+    clean = lambda x: re.sub(r"\s+", " ", x)
+    for a in soup.find_all("a", href=url):
+        if clean(a.get_text()).strip() != clean(anchor or "").strip():
+            continue
+        block = a.find_parent(_BLOCKS) or a.parent
+        before, after, passed = "", "", False
+        for t in block.find_all(string=True):
+            if a in t.parents:
+                passed = True
+            elif passed:
+                after += t
+            else:
+                before += t
+        before, after = clean(before).lstrip(), clean(after).rstrip()
+        if len(before) > around:
+            before = "…" + before[-around:].split(" ", 1)[-1]
+        if len(after) > around:
+            after = after[:around].rsplit(" ", 1)[0] + "…"
+        return {"before": before, "after": after}
+    return {"before": "", "after": ""}
+
+
+@contextlib.contextmanager
+def _background_slot():
+    """A refresh slot for one page of a site run. Someone waiting for a single refresh always goes first."""
+    while True:
+        while _QUEUE:
+            time.sleep(0.3)
+        if _SLOTS.acquire(timeout=1):
+            break
+    try:
+        yield
+    finally:
+        _SLOTS.release()
+
+
+@contextlib.contextmanager
+def _log_to(job):
+    """Everything printed inside goes to this job's (or site run's) log."""
+    token = CURRENT_JOB.set(job)
+    try:
+        yield
+    finally:
+        CURRENT_JOB.reset(token)
+        TEE.done(job)
+
+
+SITE_ENGINE = types.SimpleNamespace(
+    read_site=read_site, link_page=link_site_page, slot=_background_slot, log_to=_log_to, parallel=MAX_RUNS,
+    new_job=lambda entry: Job("", entry["url"], ""))
+
+
+# --------------------------------------------------------------------------
 # API
 # --------------------------------------------------------------------------
 class JobIn(BaseModel):
@@ -728,9 +887,17 @@ def get_job(job_id: str, x_app_password: Optional[str] = Header(None)):
 
 
 
+app.include_router(site_run.make_router(_check, SITE_ENGINE))
+
+
 @app.get("/")
 def index():
     return FileResponse(os.path.join(STATIC, "index.html"))
+
+
+@app.get("/site")
+def site_page():
+    return FileResponse(os.path.join(STATIC, "site.html"))
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

@@ -28,6 +28,8 @@ SETTINGS (environment)
 """
 from __future__ import annotations
 
+import contextvars
+import gzip
 import hashlib
 import json
 import os
@@ -62,6 +64,9 @@ NONE_KEY = "none"
 
 
 ANSWER_CACHE_PATH = os.environ.get("JEV_ANSWER_CACHE", data_dir.path("jev_answer_cache.json"))
+# A whole-website run (site_run.py) keeps each page's answers in its own small file: every client loads
+# and rewrites its whole cache, so one shared file for hundreds of pages would outgrow the server.
+CACHE_FILE: contextvars.ContextVar = contextvars.ContextVar("jev_cache_file", default="")
 
 
 HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
@@ -174,7 +179,8 @@ class JevClient:
         self.stats = stats or JevStats()
         self.stats.mock = self.mock
         self._sdk = None
-        self._cache = _load_json(ANSWER_CACHE_PATH, {}) if not self.mock else {}
+        self._cache_path = CACHE_FILE.get() or ANSWER_CACHE_PATH
+        self._cache = _load_json(self._cache_path, {}) if not self.mock else {}
         self._dirty = 0
         self._lock = threading.Lock()
         self._local = threading.local()   # one SDK client per worker thread
@@ -191,7 +197,7 @@ class JevClient:
     def flush(self) -> None:
         with self._lock:
             if self._dirty and not self.mock:
-                _save_json(ANSWER_CACHE_PATH, dict(self._cache), merge=True)
+                _save_json(self._cache_path, dict(self._cache), merge=True)
                 self._dirty = 0
 
     def ask(self, stage: str, state: Dict, spec: Dict[str, Dict]) -> Dict[str, Dict]:
@@ -292,9 +298,15 @@ def _mock_answer(state: Dict, spec: Dict) -> Dict:
     return out
 
 
+def _open(path, mode, like=""):
+    """Plain JSON, or gzipped when the file is named .gz (`like`: the final name of a temporary file)."""
+    opener = gzip.open if (like or path).endswith(".gz") else open
+    return opener(path, mode + "t", encoding="utf-8")
+
+
 def _load_json(path, default):
     try:
-        with open(path, encoding="utf-8") as fh:
+        with _open(path, "r") as fh:
             return json.load(fh)
     except Exception:
         return default
@@ -309,7 +321,7 @@ def _save_json(path, data, merge=False):
         if merge:
             data = {**_load_json(path, {}), **data}
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        with _open(tmp, "w", like=path) as fh:
             json.dump(data, fh)
         os.replace(tmp, path)
 

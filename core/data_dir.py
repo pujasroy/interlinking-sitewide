@@ -5,7 +5,7 @@ data_dir.py - where the engine keeps its data, and loading the API keys from .en
 WHERE IT SITS
   core/ (shared by both apps). Every module that reads or writes a cache or a saved file
   builds its path from DATA, so all of that lives in ONE place: the top folder of the repo
-  (interlinking_engine/), whichever app or tool is running.
+  (interlinking_sitewide/), whichever app or tool is running.
 
 WHAT LIVES IN DATA (all git-ignored)
   .env                        your API keys (TYPESAFE_API_KEY, MINIMAX_API_KEY, ...)

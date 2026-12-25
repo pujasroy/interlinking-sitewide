@@ -19,7 +19,7 @@ in `../core/`. The interlinking app uses this folder's `topic_maps.py` too.
 ## Run it on your laptop
 
 ```bash
-cd ~/Downloads/interlinking_engine && source .venv/bin/activate
+cd ~/Downloads/interlinking_sitewide && source .venv/bin/activate
 pip install -r requirements.txt            # once (the list is in the top folder)
 cd map_app
 uvicorn server:app --port 8001
@@ -37,7 +37,7 @@ Open http://localhost:8001. Same `.env` keys (top folder) as the interlinking ap
 
 ## Deploy: Render (server) + Netlify (page)
 
-1. **Render:** the **topic-maps** service in the top folder's `render.yaml`: Docker,
+1. **Render:** (original repo: the **topic-maps** service; here add your own service with `APP_DIR=map_app`) Docker,
    `APP_DIR=map_app`, plus `TYPESAFE_API_KEY`, `MINIMAX_API_KEY` and `APP_PASSWORD`.
    Health check path: `/api/config`.
 2. **Netlify:** the site is connected to the GitHub repo with **Base directory** `map_app/web`

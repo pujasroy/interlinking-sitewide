@@ -1,4 +1,10 @@
-# Interlinking Engine
+# Interlinking Engine - whole websites
+
+Enter a website's URL and every blog post and static page on it gets its own internal link suggestions
+(`/site`, `interlinking_app/site_run.py`). Started from the `interlinking_engine` repo at commit `4f652f3`; that repo
+is separate and unchanged. The linking logic is the same in both.
+
+---
 
 Adds internal links to a blog post the way a good editor would: short, natural anchors
 pointing at the page that explains the term, without ever letting a language model
@@ -27,13 +33,13 @@ Two models, two jobs:
 ## 0. Folders
 
 ```
-interlinking_engine/
+interlinking_sitewide/
 ├── core/               code both apps share (one copy - a fix here reaches both)
 │     jev_client.py        the Jev client, its answer cache and cost counter
 │     site_pages.py        reading a site: sitemap, a post's article, its internal links
 │     parser.py, models.py, page_types.py, sitemap_source.py, llm_proposer_minimax.py,
 │     data_dir.py          where caches and .env live (this top folder)
-├── map_app/            APP 1 - the topical map on its own   (Render: topic-maps, + Netlify)
+├── map_app/            APP 1 - the topical map on its own   (also runs on its own)
 │     server.py            its server
 │     web/                 its page: index.html, app.js, style.css, netlify.toml
 │     topic_maps.py        the map logic (the interlinking app uses it too)
@@ -284,17 +290,28 @@ python3 -m unittest                                         # offline unit tests
 | Topical map | `map_app/` | `cd map_app && uvicorn server:app --port 8001` | enter any site → its topical map; score any page |
 | Topical map + interlinking | `interlinking_app/` | `cd interlinking_app && uvicorn server:app --port 8000` | paste a post's HTML + the site's domain → where it fits in the topical map → before / after, cluster links vs paragraph matches |
 
-Deployed as **two separate Render services** (free plan, `render.yaml`, one `Dockerfile`; the
-`APP_DIR` setting picks the folder):
-- **topic-maps** (`APP_DIR=map_app`): the topical-map app on its own. Its page `map_app/web/` is
-  also on **Netlify** (Base directory `map_app/web`), which forwards `/api/*` to this service
-  (`map_app/web/netlify.toml`). Netlify needs no environment variables.
-- **interlinking** (`APP_DIR=interlinking_app`): the topical map + interlinking app. Paid **Starter**
+`render.yaml` here defines **one Render service**, `sitewide-interlinking`, so deploying this repo never touches the
+`topic-maps` and `interlinking` services that belong to the original repo (same `Dockerfile`; the `APP_DIR` setting
+picks the folder, so the map app can still be deployed from here under a name of its own):
+- **sitewide-interlinking** (`APP_DIR=interlinking_app`): the topical map + interlinking app. Paid **Starter**
   instance (~$7/month) with a 1 GB disk at `/data` (~$0.25/month) and `ENGINE_DATA=/data`: it never
   sleeps and keeps every site's pages, maps and Jev / MiniMax answers on the disk, so a site is paid
   for once - for every user, across restarts and deploys.
 
-The free **topic-maps** server sleeps after ~15 idle minutes and forgets saved maps and running
+**A whole website** (`/site` in the interlinking app, `site_run.py`): enter a URL and every blog post and
+static page of the site gets its own suggestions, through exactly the same steps as a pasted post.
+1. pages come from the sitemap, or from following the site's own links when it has none (up to `CRAWL_MAX_PAGES`)
+2. up to `SITE_CONFIRM_PAGES` pages it starts on its own; a bigger site shows the estimated cost and time first
+3. blog posts go first, `MAX_RUNS` pages at a time; someone waiting for a single refresh always goes before the next page
+4. results are saved after every page in `site_runs/<site>/` - closing the browser, stopping, or a restart
+   loses nothing (**Continue** does the pages left). All suggestions download as one CSV
+
+Suggestions only: nothing is written to the website. Fresh single refreshes in October cost $0.013-0.031 in Jev and took
+40 s to 5 min per page, so plan on roughly $1 per 50 pages plus MiniMax. Each page keeps its Jev answers in its own
+small file (`site_runs/<site>/jev/`), so the shared answer cache doesn't outgrow the server's memory, and
+checking a site again only pays for what changed.
+
+A map app on the free plan sleeps after ~15 idle minutes and forgets saved maps and running
 jobs when it restarts (sleep, redeploy). Both pages are built for that: requests are retried while it wakes
 ("Waking the server up…"), status checks ride out short drops ("Reconnecting…"), a job lost to
 a restart says so and offers **Try again** with the same input, and an old map link explains
@@ -314,6 +331,7 @@ the browser code: `TYPESAFE_API_KEY`, `MINIMAX_API_KEY`, optional `APP_PASSWORD`
 | `pipeline.py` | interlinking_app | the whole refresh for one post (entry point) |
 | `parser.py` | core | HTML → nodes |
 | `models.py` | core | shared data shapes (`LinkableNode`, `LinkProposal`, `ValidatedEdit`, …) |
+| `site_run.py` | interlinking_app | a whole website: every page's suggestions, saved per site (+ API routes) |
 | `inventory.py` | interlinking_app | the site's pages, delta-synced |
 | `wp_client.py` | interlinking_app | the only file that talks to WordPress |
 | `sitemap_source.py` | core | pages from sitemaps (non-WordPress sites) |
@@ -368,6 +386,7 @@ main functions.
 | `INBOUND` / `INBOUND_TOP` / `INBOUND_MIN` | 1 / 10 / 0.50 | part 3: older posts that should link to the new one - Jev scores every other post in the new post's subtopic against it; the top 10 scoring at least 0.50 are suggested, best first. Each gets the link through the normal pipeline (Jev picks the paragraph and words, MiniMax rewords when needed), its own links untouched (`interlinking_app/inbound.py`) |
 | `INBOUND_COMMON_SHARE` | 0.30 | inbound anchors must name what sets the new post apart: a title word at least this share of the subtopic's titles have ("deepfake" in a deepfake cluster) doesn't count. Words that don't name it are reworded by MiniMax (2 tries, Jev checks each); if none works the older post is "not linked". Each run saves `inbound.json` |
 | `NAMING_BROAD_SAMPLE` / `NAMING_SUB_SAMPLE` / `NAMING_PARALLEL` / `NAMING_DEADLINE` | 400 / 250 / 4 / 240 | building a map: MiniMax names the broad topics from a sample of titles, Jev sorts every page into them, then MiniMax names each broad topic's subtopics from its own titles (4 at a time) - no single answer is big enough to run out of room; a broad topic it can't name keeps one subtopic of its own name |
+| `SITE_CONFIRM_PAGES` / `SITE_MIN_WORDS` / `CRAWL_MAX_PAGES` | 100 / 60 / 300 | whole website: ask before starting on a site with more pages than this / skip pages with fewer words / most pages found by following links when there is no sitemap |
 | `MAX_RUNS` | 2 | refreshes running at once on the server; more wait their turn and see their place in the queue (each run's log shows only its own lines) |
 | `KEEP_EDITOR_LINKS` | 1 | web app: the editor's internal links stay (before and after), never repaired or linked twice; 0 = the old test mode (removed first) |
 | `EDITOR_REVIEW` | 1 | Jev re-checks every editor link; it moves to another page only when that page fits the editor's words clearly better |

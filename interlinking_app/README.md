@@ -18,7 +18,7 @@ The site's topical map is built once per site on the first run (a few minutes, ~
 ## Run it on your laptop
 
 ```bash
-cd ~/Downloads/interlinking_engine && source .venv/bin/activate
+cd ~/Downloads/interlinking_sitewide && source .venv/bin/activate
 pip install -r requirements.txt            # once (the list is in the top folder)
 cd interlinking_app
 uvicorn server:app --port 8000
