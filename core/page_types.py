@@ -89,6 +89,15 @@ _LISTING = {"blog", "blogs", "articles", "article", "news", "insights", "posts",
             "solutions", "integrations", "templates", "glossary", "docs", "customers", "case-studies"}
 
 
+# a site's own machinery, published as ordinary static pages ("/login-page/", "/organizer-dashboard/",
+# "/refund-and-cancellation-policy/"). Only for static pages: a post may well be about dashboards.
+_UTILITY = re.compile(
+    r"^/((login|register|signup|sign-up|account|profile|my-profile|checkout|payment)-?page|my-profile|profile|ical|"
+    r"(user|my|admin|member|vendor|seller|partner|organi[sz]er|customer|client|event|tf)-(dashboard|account|login)|"
+    r"(submit|post|add|edit)-an?-[a-z-]+|submit-[a-z-]*form|"
+    r"terms(-and|-&)?-conditions|[a-z-]+-(policy|agreement)|[a-z-]*choose-[a-z-]*plan)/$", re.I)
+
+
 def is_junk(url: str) -> bool:
     u = urlparse(url)
     if _JUNK.search(u.path or "/"):
@@ -133,10 +142,10 @@ def classify(url: str, wp_type: Optional[str] = None, sitemap: Optional[str] = N
     if by_path:
         return by_path
     if wp_type in _WP_TYPES:
-        return _WP_TYPES[wp_type]
+        return "junk" if _WP_TYPES[wp_type] == "page" and _UTILITY.search(path) else _WP_TYPES[wp_type]
     if sitemap and re.search(r"post", urlparse(sitemap).path.rsplit("/", 1)[-1], re.I):
         return "blog"
-    return "page"
+    return "junk" if _UTILITY.search(path) else "page"
 
 
 def label(page_type: Optional[str]) -> str:

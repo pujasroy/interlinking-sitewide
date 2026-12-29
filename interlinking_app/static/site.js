@@ -57,7 +57,7 @@
     $("go").disabled = true;
     try {
       try { if (state.needsPassword) sessionStorage.setItem("ilr-pw", $("password").value); } catch (_) {}
-      const r = await post("/api/sites", { url, sitemap_url: $("sitemap_url").value });
+      const r = await post("/api/sites", { url, sitemap_url: $("sitemap_url").value, leave_out: $("leave_out").value });
       open(r.id);
     } catch (e) { formError(e.message); } finally { $("go").disabled = false; }
   });
@@ -89,7 +89,7 @@
   $("stop").addEventListener("click", () => act("stop"));
   $("again").addEventListener("click", async () => {
     $("again").disabled = true;
-    try { await post("/api/sites", { url: state.last.url }); open(state.id); }
+    try { await post("/api/sites", { url: state.last.url, leave_out: state.last.leave_out.join(", ") }); open(state.id); }
     catch (e) { showError(e.message); } finally { $("again").disabled = false; }
   });
 
@@ -144,7 +144,9 @@
   function render(s) {
     state.last = s;
     const t = s.totals, active = s.status === "reading" || s.status === "running";
-    $("site-sub").textContent = t.pages ? plural(t.pages, "page") + (s.map.topics ? ` · ${plural(s.map.topics, "subtopic")} in its topical map` : "") : "";
+    $("site-sub").textContent = t.pages ? [plural(t.pages, "page"), s.map.targets && `${plural(s.map.targets, "more page")} to link to`,
+      s.map.hidden && `${plural(s.map.hidden, "page")} hidden from Google left out`,
+      s.map.topics && `${plural(s.map.topics, "subtopic")} in its topical map`].filter(Boolean).join(" · ") : "";
     $("stage").textContent = s.stage;
     $("log").hidden = s.status !== "reading";
     $("log").textContent = (s.log || []).join("\n");
@@ -199,16 +201,17 @@
       return b;
     };
     if (s.status === "confirm") {
-      const some = s.estimate_first, all = s.estimate;
+      const few = s.estimate_try, some = s.estimate_first, all = s.estimate;
       box.append(el("p", "", `Checking all of them takes ${time(all.minutes)} and costs ${cost(all)}. ` +
-        `The first ${some.pages} (blog posts first) take ${time(some.minutes)} and cost ${cost(some)}.`));
+        `Try ${few.pages} first (${time(few.minutes)}, ${cost(few)}) to judge the suggestions, then continue from there.`));
       const row = el("div", "actions");
-      row.append(btn(`Start with ${some.pages} pages`, "primary", some.pages), btn(`Check all ${all.pages.toLocaleString()}`, "ghost", 0));
+      row.append(btn(`Try ${few.pages} pages first`, "primary", few.pages), btn(`First ${some.pages}`, "ghost", some.pages), btn(`Check all ${all.pages.toLocaleString()}`, "ghost", 0));
       box.append(row);
     } else {
       const row = el("div", "actions");
       if (s.totals.left) {
         row.append(btn(`Continue with the ${plural(left, "page")} left`, "primary", 0));
+        if (left > s.confirm_pages) row.prepend(btn(`Next ${s.estimate_try.pages}`, "ghost", s.estimate_try.pages));
         if (left > s.confirm_pages) row.append(btn(`Only the next ${s.confirm_pages}`, "ghost", s.confirm_pages));
         row.append(el("span", "hint", `${time(s.estimate.minutes)}, ${cost(s.estimate)}`));
       } else row.append(btn(`Try the ${plural(left, "failed page")} again`, "ghost", 0));

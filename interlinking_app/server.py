@@ -79,7 +79,7 @@ import copy                                       # noqa: E402
 import types                                      # noqa: E402
 
 import make_test_case as mtc                      # noqa: E402
-from site_pages import _BLOCKS, crawl_inventory, detect_page, find_sitemaps, site_root  # noqa: E402,F401  (core/site_pages.py)
+from site_pages import _BLOCKS, crawl_inventory, detect_page, find_sitemaps, site_root, wordpress_content  # noqa: E402,F401  (core/site_pages.py)
 import topic_engine                               # noqa: E402
 import topic_maps as tm                           # noqa: E402
 
@@ -728,10 +728,21 @@ def read_site(run) -> types.SimpleNamespace:
         if run.sitemap_url:
             raise ValueError("Couldn't read that sitemap. Check its address, or leave the box empty.")
         sitemaps, typed = [], []
+    # published in the site's WordPress but missing from the sitemap. Its own types (tours, products, homestays)
+    # are pages to link TO; posts and static pages also get suggestions of their own.
+    run.set("", "Looking for pages the sitemap leaves out...")
+    known, targets = {mtc.norm(u) for u, _ in typed}, set()
+    for u, t, custom in wordpress_content(site):
+        if mtc.norm(u) not in known:
+            known.add(mtc.norm(u))
+            typed.append((u, t))
+            if custom:
+                targets.add(u)
     if not typed:
         if run.sitemap_url:
             raise ValueError("That sitemap lists no pages from this website.")
         typed = crawl_inventory(site, say=lambda s: run.set("", s))
+    typed = [(u, t) for u, t in typed if not any(x in urlparse(u).path.lower() for x in run.leave_out)]
     if not typed:
         raise ValueError(f"Couldn't find any pages on {run.id}. Check the address, or add its sitemap URL.")
     # the address the pages themselves use (www or not), so single refreshes share the same map and titles
@@ -739,9 +750,18 @@ def read_site(run) -> types.SimpleNamespace:
     host = max(set(hosts), key=hosts.count)
     site = f"{urlparse(typed[hosts.index(host)][0]).scheme}://{host}"
     pages = read_pages(run, typed, site)
+    # pages the site hides from search engines (noindex) are neither linked to nor given links - unless the
+    # whole site is hidden (a site being built). A custom page that says nothing about itself is left out too.
+    metas = sitemap_source.cached_metas(host)
+    hidden = {p["url"] for p in pages if metas.get(p["url"], {}).get("noindex")}
+    if len(hidden) == len(pages):
+        hidden = set()
+    empty = {p["url"] for p in pages if p["url"] in targets and not p["meta"] and not p["outline"]}
+    pages = [p for p in pages if p["url"] not in hidden | empty]
+    run.log(f"{len(pages):,} pages: {len(hidden):,} hidden from search engines and {len(empty):,} empty ones left out")
     m = site_map(run, host, site, pages, sitemaps)
-    return types.SimpleNamespace(site=site, host=host, pages=pages, map=m,
-                                 linkable={mtc.norm(u): u for u, _ in typed})
+    return types.SimpleNamespace(site=site, host=host, pages=pages, map=m, targets=targets, hidden=len(hidden),
+                                 linkable={mtc.norm(p["url"]): p["url"] for p in pages})
 
 
 def link_site_page(job: Job, s: types.SimpleNamespace, entry: Dict, min_words: int) -> Dict:

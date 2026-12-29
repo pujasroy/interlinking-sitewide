@@ -178,8 +178,12 @@ def fetch_metas(urls: Iterable[str], site_key: str, workers: int = 6, delay: flo
 
     def get(u):
         try:
-            t, m, o = page_info(fetcher(u), outline=OUTLINES)
-            return u, ({"title": t, "meta": m, "outline": o} if OUTLINES else {"title": t, "meta": m})
+            html = fetcher(u)
+            t, m, o = page_info(html, outline=OUTLINES)
+            info = {"title": t, "meta": m, "outline": o} if OUTLINES else {"title": t, "meta": m}
+            if is_noindex(html):
+                info["noindex"] = True
+            return u, info
         except Exception as exc:
             return u, {"error": str(exc)[:120]}
         finally:
@@ -204,6 +208,22 @@ def fetch_metas(urls: Iterable[str], site_key: str, workers: int = 6, delay: flo
                 json.dump(cache, fh)
             os.replace(tmp, path)
     return cache
+
+
+def is_noindex(html: str) -> bool:
+    """The page asks search engines to leave it out (<meta name="robots" content="noindex">)."""
+    return any(re.search(r"""name=["']?robots["'\s>]""", tag, re.I) and "noindex" in tag.lower()
+               for tag in re.findall(r"<meta\b[^>]*>", html, re.I))
+
+
+def cached_metas(site_key: str) -> Dict[str, Dict]:
+    """What fetch_metas has stored for a site: {url: {"title", "meta", "outline", "noindex"?}}"""
+    path = _cache_path(site_key)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
 
 
 def cached_outlines(site_key: str) -> Dict[str, str]:

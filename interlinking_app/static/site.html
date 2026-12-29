@@ -28,7 +28,11 @@
           <input id="url" type="text" inputmode="url" autocapitalize="off" autocomplete="url" spellcheck="false" placeholder="example.com">
         </label>
         <details class="more">
-          <summary>Sitemap</summary>
+          <summary>More options</summary>
+          <label class="field">
+            <span class="field-label">Leave out <span class="hint">pages whose address contains any of these</span></span>
+            <input id="leave_out" type="text" autocapitalize="off" spellcheck="false" placeholder="/product/, /events/">
+          </label>
           <label class="field">
             <span class="field-label">Sitemap URL <span class="hint">only if some pages aren't found on their own</span></span>
             <input id="sitemap_url" type="url" placeholder="https://example.com/sitemap_index.xml">

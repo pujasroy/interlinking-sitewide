@@ -4,6 +4,7 @@ test_site_run.py - a whole website (site_run.py), offline: a small made-up site,
 """
 import csv
 import io
+import json
 import os
 import tempfile
 import threading
@@ -67,10 +68,25 @@ class SiteRunTest(unittest.TestCase):
         self.fetched.append(url)
         if url.endswith("/sitemap.xml") and self.sitemap:
             return "<urlset>" + "".join(f"<url><loc>{u}</loc></url>" for u in self.pages) + "</urlset>"
+        if "/wp-json/" in url:
+            return self.wordpress(url)
         page = self.pages.get(url) or (self.pages.get(url.rstrip("/") + "/"))
         if page is None:
             raise OSError("404")
         return page
+
+    wp = None                      # {type: [urls]} for a WordPress site
+
+    def wordpress(self, url):
+        if self.wp is None:
+            raise OSError("404")
+        if url.endswith("/types"):
+            return json.dumps({t: {"slug": t, "rest_base": t} for t in [*self.wp, "wp_block", "elementor_library"]})
+        base = url.split("/wp/v2/")[1].split("?")[0]
+        self.assertIn(base, self.wp, "an internal type was read")
+        if "&page=1&" not in url:
+            raise OSError("400")
+        return json.dumps([{"link": u} for u in self.wp[base]])
 
     def wait(self, sid, *status):
         for _ in range(600):
@@ -191,6 +207,38 @@ class SiteRunTest(unittest.TestCase):
         self.assertFalse([u for u in found if "other.example" in u or u.endswith(".pdf")])
         self.assertEqual(self.wait(self.begin(), "done", "error")["status"], "done")
 
+    def test_wordpress_content_missing_from_the_sitemap(self):
+        """A travel site: tours aren't in the sitemap, vendor listings are noindex."""
+        b, para = self.base, f"See our Kerala backwater tour with kids. {FILLER * 5}"
+        tour, listing, late = f"{b}/tours/kerala-backwater-tour/", f"{b}/listing/shop/", f"{b}/late-post/"
+        desc = "<meta name='description' content='Five nights in Kerala'>"
+        self.pages[f"{b}/kerala-guide/"] = html("Kerala guide", [para])
+        extra = {tour: html("Kerala backwater tour", ["Day by day."]).replace("</head>", desc + "</head>"),
+                 f"{b}/tours/kerala-backwater-tour-copy/": html("Copy", ["x"]),
+                 f"{b}/tours/blank/": "<html><head><title>Blank</title></head><body></body></html>",
+                 listing: html("Shop", [FILLER]).replace("</head>", "<meta content='nofollow, noindex' name='robots'></head>"),
+                 f"{b}/login-page/": html("Login", [FILLER * 5]), late: html("Late post", [para])}
+        self.wp = {"post": [late], "page": [f"{b}/login-page/"], "listing": [listing],
+                   "tf_tours": [u for u in extra if "/tours/" in u]}
+        real, sitemap = self.fetch, dict(self.pages)
+        sitemap_source.fetch = site_pages._fetch = lambda u, timeout=20: extra[u] if u in extra else real(u)
+        s = self.wait(self.begin(), "done", "error")
+        rows = self.rows(s)
+        self.assertEqual(s["error"], "")
+        self.assertIn("/late-post/", rows)                       # a post the sitemap forgot gets suggestions
+        for no in ("/tours/kerala-backwater-tour/", "/listing/shop/", "/login-page/"):
+            self.assertNotIn(no, rows)
+        self.assertEqual((s["map"]["targets"], s["map"]["hidden"]), (1, 1))      # the copy and the blank one are out
+        p = self.api.get(f"/api/sites/{self.host}/pages/{rows['/kerala-guide/']['id']}").json()
+        self.assertIn(tour, [x["url"] for x in p["suggestions"]])                # and the tour can be linked
+        self.assertEqual(len(rows), len(sitemap) + 1)
+
+    def test_leave_out(self):
+        self.api.post("/api/sites", json={"url": self.host, "leave_out": "/services/, /blog/anchor"})
+        s = self.wait(self.host, "done")
+        self.assertNotIn("/services/", self.rows(s))
+        self.assertEqual((len(s["rows"]), s["leave_out"]), (5, ["/services/", "/blog/anchor"]))
+
     def test_pages_do_not_look_edited_to_each_other(self):
         """The inventory must not change from page to page: a change makes Jev re-check cached answers."""
         from inventory import Inventory
@@ -231,6 +279,22 @@ class PartsTest(unittest.TestCase):
         self.assertFalse(got.wait(0.5))
         server._QUEUE.clear()
         self.assertTrue(got.wait(3))
+
+    def test_utility_pages(self):
+        from page_types import classify
+        b, page, post = "https://x.example/", "https://x.example/page-sitemap.xml", "https://x.example/post-sitemap.xml"
+        for u in ("login-page", "organizer-dashboard", "refund-and-cancellation-policy", "terms-and-conditions", "ical",
+                  "event-agreement", "post-an-event", "choose-membership-plan", "my-profile"):
+            self.assertEqual(classify(f"{b}{u}/", sitemap=page), "junk", u)
+        for u in ("seo-dashboard", "events", "rank-tracking-dashboard", "family-tours"):
+            self.assertEqual(classify(f"{b}{u}/", sitemap=page), "page", u)
+        self.assertEqual(classify(f"{b}best-refund-policy/", sitemap=post), "blog")        # an article about one
+
+    def test_noindex(self):
+        self.assertTrue(sitemap_source.is_noindex("<meta name='robots' content='nofollow, noindex'>"))
+        self.assertTrue(sitemap_source.is_noindex('<meta content="noindex" name="robots">'))
+        self.assertFalse(sitemap_source.is_noindex('<meta name="robots" content="index, follow"><p>noindex</p>'))
+        self.assertFalse(sitemap_source.is_noindex('<meta name="description" content="what noindex means">'))
 
     def test_csv_cells_are_never_formulas(self):
         self.assertEqual(site_run._cell("=HYPERLINK(1)"), "'=HYPERLINK(1)")

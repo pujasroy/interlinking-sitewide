@@ -8,7 +8,9 @@ WHERE IT SITS
   in what order, and keeps the results.
 
 WHAT IT DOES
-  1  reads the site's pages from its sitemap (or by following its links) and loads / builds its topical map
+  1  reads the site's pages from its sitemap, plus whatever its WordPress publishes that the sitemap leaves out
+     (or by following its links), and loads / builds its topical map. Types the site added to WordPress (tours,
+     products) are pages to link TO; pages hidden from search engines (noindex) are left out altogether
   2  up to SITE_CONFIRM_PAGES pages: starts on its own. More: shows the estimated cost and time first
   3  blog posts first, then the static pages: downloads each page, links it, saves its suggestions
   Suggestions only - nothing is ever written to the website.
@@ -57,6 +59,7 @@ from sitemap_source import stable_id
 
 RUNS_DIR = data_dir.path("site_runs")
 CONFIRM_PAGES = int(os.environ.get("SITE_CONFIRM_PAGES", "100"))
+TRY_PAGES = 5                      # "Try 5 pages first": judge the suggestions before paying for a big site
 MIN_WORDS = int(os.environ.get("SITE_MIN_WORDS", "60"))
 # before a run has its own numbers: averages of the fresh (uncached) single refreshes of October 2026
 EST_JEV_COST, EST_SECONDS = 0.022, 150
@@ -84,9 +87,10 @@ def _dir(sid: str) -> str:
 class SiteRun:
     ACTIVE = ("reading", "running")
 
-    def __init__(self, url: str, sitemap_url: str, engine):
+    def __init__(self, url: str, sitemap_url: str, engine, leave_out: Optional[List[str]] = None):
         self.id = site_id(url)
         self.url, self.sitemap_url, self.engine = site_root(url), sitemap_url, engine
+        self.leave_out = leave_out or []             # parts of addresses: "/product/" leaves the whole shop out
         self.status, self._stage, self.error = "reading", "Starting...", ""
         self.created = time.time()
         self.rows: Dict[str, Dict] = {}              # page id -> what the table shows
@@ -118,7 +122,7 @@ class SiteRun:
 
     # ------------------------------------------------ storage
     KEEP = ("id", "url", "sitemap_url", "status", "error", "created", "rows", "map", "total_cost", "total_seconds",
-            "timed", "rev")
+            "timed", "rev", "leave_out")
 
     def save(self):
         with self._lock:
@@ -135,7 +139,8 @@ class SiteRun:
             return None
         run = cls(data["url"], data["sitemap_url"], engine)
         for k in cls.KEEP:
-            setattr(run, k, data[k])
+            if k in data:                            # a run saved before a setting existed
+                setattr(run, k, data[k])
         run._stage = data.get("stage", "")
         if run.status in cls.ACTIVE:                 # the server restarted in the middle of it
             if run.rows:
@@ -183,7 +188,8 @@ class SiteRun:
                                "failed": count("failed"), "left": left,
                                "suggestions": sum(r["links"] for r in rows), "review": sum(r["review"] for r in rows),
                                "jev_cost": round(self.total_cost, 4)},
-                    "estimate": self.estimate(len(now) if self.status == "running" and self._batch else left), "estimate_first": self.estimate(min(left, CONFIRM_PAGES)),
+                    "estimate": self.estimate(len(now) if self.status == "running" and self._batch else left), "estimate_first": self.estimate(min(left, CONFIRM_PAGES)), "leave_out": self.leave_out,
+                    "estimate_try": self.estimate(min(left, TRY_PAGES)),
                     "rows": [r for r in rows if r["rev"] > since]}
 
     # ------------------------------------------------ the work
@@ -227,12 +233,15 @@ class SiteRun:
     def _read(self):
         with self.engine.slot():
             self.site = self.engine.read_site(self)
-        self.map = {"broad": len(self.site.map["broad"]), "topics": len(self.site.map["topics"])}
+        self.map = {"broad": len(self.site.map["broad"]), "topics": len(self.site.map["topics"]),
+                    "targets": sum(1 for p in self.site.pages if p["url"] in self.site.targets),
+                    "hidden": self.site.hidden}
 
     def _read_then_link(self):
         self.save()
         self._read()
-        pages = sorted(self.site.pages, key=lambda p: ORDER.get(p["page_type"], 2))      # keeps the sitemap's order
+        pages = [p for p in self.site.pages if p["url"] not in self.site.targets]
+        pages.sort(key=lambda p: ORDER.get(p["page_type"], 2))      # blog posts first, else the sitemap's order
         with self._lock:
             for p in pages:
                 pid = str(stable_id(p["url"]))
@@ -368,6 +377,7 @@ def _cell(x) -> str:
 class SiteIn(BaseModel):
     url: str
     sitemap_url: str = ""
+    leave_out: str = ""                # "/product/, /tag/": pages whose address contains one of these
 
 
 class StartIn(BaseModel):
@@ -416,7 +426,8 @@ def make_router(check: Callable, engine):
         try:
             if not body.url.strip():
                 raise ValueError("Enter the website's address, like example.com.")
-            run = SiteRun(body.url, body.sitemap_url.strip(), engine)
+            run = SiteRun(body.url, body.sitemap_url.strip(), engine,
+                          [x.strip().lower() for x in re.split(r"[,\s]+", body.leave_out) if len(x.strip("/ ")) > 1])
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         old = get_run(run.id, engine)

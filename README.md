@@ -300,8 +300,13 @@ picks the folder, so the map app can still be deployed from here under a name of
 
 **A whole website** (`/site` in the interlinking app, `site_run.py`): enter a URL and every blog post and
 static page of the site gets its own suggestions, through exactly the same steps as a pasted post.
-1. pages come from the sitemap, or from following the site's own links when it has none (up to `CRAWL_MAX_PAGES`)
-2. up to `SITE_CONFIRM_PAGES` pages it starts on its own; a bigger site shows the estimated cost and time first
+1. pages come from the sitemap, plus what the site's WordPress publishes that the sitemap leaves out (`/wp-json/`).
+   Types the site added itself (tours, homestays, products) are pages to link **to**; posts and static pages are the
+   ones that get suggestions. With neither, it follows the site's own links (up to `CRAWL_MAX_PAGES`).
+   Left out: pages hidden from search engines (`noindex`), logins / dashboards / policies, unfinished `-copy`
+   duplicates, and anything in the **Leave out** box
+2. up to `SITE_CONFIRM_PAGES` pages it starts on its own; a bigger site shows the estimated cost and time first,
+   and offers to try 5 pages before the rest
 3. blog posts go first, `MAX_RUNS` pages at a time; someone waiting for a single refresh always goes before the next page
 4. results are saved after every page in `site_runs/<site>/` - closing the browser, stopping, or a restart
    loses nothing (**Continue** does the pages left). All suggestions download as one CSV

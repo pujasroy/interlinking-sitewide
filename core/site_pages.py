@@ -15,6 +15,7 @@ MAIN NAMES
   find_sitemaps(site, given)       the site's sitemap(s): robots.txt, then the usual addresses
   site_inventory(sitemaps, post_url)  [(url, page type)] for every page of the post's site and
                                    language version; junk (login, legal, archives...) left out
+  wordpress_content(site)          everything published in the site's WordPress (sitemaps leave sections out)
   crawl_inventory(site)            the same for a site with no sitemap, by following its links
   detect_page(html, url, domain)   the post's url, title, meta description and article body
   article_body(soup)               the article itself, without nav / sidebars / footers / CTAs
@@ -341,6 +342,49 @@ def site_inventory(sitemaps, post_url: str, path_prefix: Optional[str] = None, e
                 seen.add(norm(u))
                 out.setdefault(u, t)
     return list(out.items())
+
+
+# WordPress content types that are never pages to link: its own machinery, themes and builders
+_WP_INTERNAL = re.compile(r"^(wp_|nav_|e-|elementor|attachment|jet-|ae_|fl-|et_|oembed|custom_css|user_request)|"
+                          r"template|snippet|restriction|claim|block|popup|rooms?$|layout|form", re.I)
+WP_MAX_PER_TYPE = 500
+
+
+def wordpress_content(site: str, fetcher=None) -> List[Tuple[str, str, bool]]:
+    """
+    [(url, page_type, custom)] - everything published in the site's WordPress, from its public listing
+    (/wp-json/). Sitemaps often leave out whole sections: a travel site's tours, a shop's products.
+    custom: not a post or a static page but a type the site added (a tour, a product). [] if not WordPress.
+    """
+    import json
+    import page_types
+    fetcher = fetcher or _fetch
+    try:
+        types = json.loads(fetcher(f"{site}/wp-json/wp/v2/types"))
+        types = [(t["slug"], t.get("rest_base") or t["slug"]) for t in types.values()]
+    except Exception:
+        return []
+    lang, out = page_types.locale(site), []
+    for slug, base in types:
+        if _WP_INTERNAL.search(slug) or "(" in base:
+            continue
+        for page in range(1, WP_MAX_PER_TYPE // 100 + 1):
+            try:
+                rows = json.loads(fetcher(f"{site}/wp-json/wp/v2/{base}?per_page=100&page={page}&_fields=link"))
+                links = [r["link"] for r in rows]
+            except Exception:                    # past the last page, or a type that isn't public
+                break
+            for u in links:
+                # "-copy": WordPress' name for a duplicated page nobody has renamed yet
+                if (_host(u) != _host(site) or urlparse(u).query or page_types.locale(u) != lang
+                        or re.search(r"-copy(-\d+)?$", urlparse(u).path.rstrip("/"))):
+                    continue
+                t = page_types.classify(u, wp_type=slug)
+                if t != "junk":
+                    out.append((u, t, slug not in ("post", "page")))
+            if len(links) < 100:
+                break
+    return out
 
 
 # files a crawl never reads as pages
