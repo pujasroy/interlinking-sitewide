@@ -16,7 +16,7 @@ WHERE IT SITS
 2. WHERE IN EACH ONE (place_link)
   The older post is fetched and run through the normal pipeline with a one-target selector
   (one_target_selector): a phrase that already names the new post -> linked as it is (Jev fit);
-  otherwise Jev picks the paragraph and the words -> linked as they are, or MiniMax rewords
+  otherwise Jev picks the paragraph and the words -> linked as they are, or OpenAI rewords
   them (with its retry rounds and Jev's rewording check). The older post's own links are never
   touched; it gets at most one link to the new post, none if it already links there.
   Returns the changed paragraph (before / after) and the full updated HTML.
@@ -28,7 +28,7 @@ SETTINGS (environment)
   INBOUND_PARALLEL     3     older posts worked on at once
   Anchors: the link must tell a reader what the new post is about - Jev decides from its summary
   and outline (term_linker.judge_naming), since a title can be a story ("The Sick Day He Couldn't
-  Afford to Take"). Words that don't are reworded by MiniMax, told the post's subject and the title
+  Afford to Take"). Words that don't are reworded by OpenAI, told the post's subject and the title
   words that set it apart from its subtopic (2 tries, the second told why the first failed; Jev
   checks each); if none works the older post is reported "not linked" - a weak link never stays,
   and inbound never falls back to a "Related:" line: the link goes inside a paragraph or nowhere.
@@ -245,7 +245,7 @@ def names_ok(jev, anchor: str, page, paragraph: str, common=frozenset()) -> Tupl
 
 
 def _ask_reword(paragraph: str, anchor: str, page, common=frozenset(), why: str = "") -> Optional[Dict]:
-    import llm_proposer_minimax as mm
+    import llm_proposer as mm
     key = sorted(subject_words(page.title, common))
     user = (f"PARAGRAPH:\n{paragraph}\n\nLINKED WORDS NOW: \"{anchor}\"\n\n"
             f"PAGE IT LINKS TO: \"{page.title}\"" + (f" - {page.meta}" if getattr(page, "meta", "") else "")
@@ -305,7 +305,7 @@ def _swap_anchor(html: str, href: str, old_anchor: str, fix: Dict, style: Option
 
 def name_the_page(jev, res_html: str, href: str, anchor: str, page, paragraph: str,
                   common=frozenset(), tries: int = 2) -> Tuple[Optional[Dict], str]:
-    """If `anchor` doesn't name `page`, ask MiniMax to reword it so it does (a second try is told why
+    """If `anchor` doesn't name `page`, ask OpenAI to reword it so it does (a second try is told why
     the first failed), check it with Jev, and apply it.
     Returns ({"html", "anchor", "old", "new"}, "") when reworded; (None, "") when the anchor already
     names the page; (None, why) when it doesn't and no rewording worked - the link must not stay."""
@@ -319,7 +319,7 @@ def name_the_page(jev, res_html: str, href: str, anchor: str, page, paragraph: s
         try:
             fix = _ask_reword(paragraph, anchor, page, common, why)
         except Exception as exc:
-            why = f"no answer from MiniMax ({type(exc).__name__})"
+            why = f"no answer from OpenAI ({type(exc).__name__})"
             print(f'  [inbound] rewording "{anchor}" (try {attempt}): {why}')
             continue
         if not fix:
@@ -357,7 +357,7 @@ def name_the_page(jev, res_html: str, href: str, anchor: str, page, paragraph: s
 def one_target_selector(target_id: int, fit: float, common=frozenset()) -> Callable:
     """A select_targets for pipeline.refresh_internal_links that only ever links `target_id`. Words are
     linked as they are only when they name what sets the new post apart (names_page); otherwise
-    MiniMax rewords them."""
+    OpenAI rewords them."""
     import jev_linker as jl
 
     def select(parsed, post_id, inv, site_key, force_node_ids=(), jev=None, site_anchors=None, settings=None):
@@ -416,7 +416,7 @@ def one_target_selector(target_id: int, fit: float, common=frozenset()) -> Calla
             stats.inbound_note = "a phrase in the post already names the new post"
             return decisions, stats
 
-        # b. Jev picks the paragraph and the words; MiniMax rewords them if they need it
+        # b. Jev picks the paragraph and the words; OpenAI rewords them if they need it
         heads = [n.text for n in nodes if n.tag_name in ("h2", "h3")]
         post_state = {"article": {"title": title, "headings": " | ".join(heads)[:2000],
                                   "intro": " ".join(n.text for n in linkable[:3])[:1200]}}
@@ -450,7 +450,7 @@ def one_target_selector(target_id: int, fit: float, common=frozenset()) -> Calla
                 stats.inbound_note = "Jev picked the words; they work as they are"
                 return decisions, stats
         d = decisions[nid] = jl.NodeDecision(
-            nid, target, [target], fit, False, "inbound: MiniMax writes the anchor in the paragraph Jev picked",
+            nid, target, [target], fit, False, "inbound: OpenAI writes the anchor in the paragraph Jev picked",
             {target_id: fit}, target_id, [target_id], sec_of.get(nid, 0), "cluster")
         d.cluster_pages.append(target)
         d.cluster_fit[target_id] = fit
@@ -459,7 +459,7 @@ def one_target_selector(target_id: int, fit: float, common=frozenset()) -> Calla
         if len(ranked) > 1 and ranked[1] in by_node:
             w2 = words.get((ranked[1], target_id))
             stats.cluster_backups = {target_id: (ranked[1], w2[1] if w2 else "")}
-        stats.inbound_note = "MiniMax rewords the words Jev picked"
+        stats.inbound_note = "OpenAI rewords the words Jev picked"
         return decisions, stats
 
     return select
@@ -521,7 +521,7 @@ def place_link(src: Source, html: str, new_url: str, new_title: str, make_site: 
         res.new_html = renamed["html"]
         out["after_html_clean"] = renamed["html"]
     how = ("added as a \"Related:\" line after the paragraph" if op == "RELATED_LINE" else
-           f'MiniMax reworded "{edit.match_anchor_text}" to "{edit.replacement_text or edit.new_anchor_text}"'
+           f'OpenAI reworded "{edit.match_anchor_text}" to "{edit.replacement_text or edit.new_anchor_text}"'
            if op == "GENERATED_INJECTION" else
            "a phrase in the post already names it" if "names the new post" in (out["note"] or "") or
            "phrase in the post" in (out["note"] or "") else "words Jev picked, linked as they are")
@@ -533,7 +533,7 @@ def place_link(src: Source, html: str, new_url: str, new_title: str, make_site: 
     node = next((n for n in pipeline.parse_post(res.original_html).nodes if n.node_id == edit.node_id), None)
     before_text = node.text if node is not None else ""
     if renamed:
-        how = f'"{renamed["old"]}" reworded to "{renamed["new"]}" so the link names the new post (MiniMax, checked by Jev)'
+        how = f'"{renamed["old"]}" reworded to "{renamed["new"]}" so the link names the new post (OpenAI, checked by Jev)'
     out.update({"status": "linked", "anchor": renamed["anchor"] if renamed else edit.new_anchor_text, "how": how,
                 "paragraph_id": edit.node_id,
                 "operation": "GENERATED_INJECTION" if renamed else op,

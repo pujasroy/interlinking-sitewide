@@ -8,13 +8,13 @@ WHERE IT SITS
   (interlinking_sitewide/), whichever app or tool is running.
 
 WHAT LIVES IN DATA (all git-ignored)
-  .env                        your API keys (TYPESAFE_API_KEY, MINIMAX_API_KEY, ...)
+  .env                        your API keys (TYPESAFE_API_KEY, OPENAI_API_KEY, ...)
   inventory/                  each site's pages, page titles + metas, site anchors, settings
   maps/                       topical maps (topic_maps.py)
   runs/                       every web-app refresh, saved as a test case
   jev_answer_cache.json       every Jev answer (a repeated question costs nothing)
   jev_stage1_cache.json       section shortlists
-  llm_proposal_cache.json     MiniMax anchors
+  llm_proposal_cache.json     OpenAI anchors
 
   ENGINE_DATA=/some/folder moves all of it (the tests point it at a temporary folder).
 

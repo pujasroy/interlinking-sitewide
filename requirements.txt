@@ -4,5 +4,5 @@ uvicorn[standard]>=0.29
 beautifulsoup4>=4.12
 requests>=2.31
 pydantic>=2.6
-openai>=1.30          # MiniMax's API is OpenAI-compatible
+openai>=1.60          # OpenAI writes anchors and topic names
 typesafe-sdk>=0.7.5   # Jev

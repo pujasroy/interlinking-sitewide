@@ -5,9 +5,9 @@ test_topic_cluster.py - offline tests for keeping the map current and for hub-an
                                 gets a new subtopic, and older pages on that subject join it
   cluster_linker.plan_cluster   which cluster pages the post links, and how: an existing
                                 link counts, a phrase Jev scored is enough, otherwise Jev
-                                picks a paragraph for MiniMax
-  llm_proposer_minimax          the MUST LINK line MiniMax gets for cluster paragraphs
-A scripted fake Jev (word overlap) - no Jev, no MiniMax, no network, no cost.
+                                picks a paragraph for OpenAI
+  llm_proposer          the MUST LINK line OpenAI gets for cluster paragraphs
+A scripted fake Jev (word overlap) - no Jev, no OpenAI, no network, no cost.
 
     python3 -m unittest test_topic_cluster
 """
@@ -32,11 +32,11 @@ import cluster_linker as cl         # noqa: E402
 import jev_linker as jl             # noqa: E402
 import term_linker as tl            # noqa: E402
 
-tl.ABOUT_CHECK = False   # these tests drive MiniMax directly; the "is it about it?" gate has its own test
+tl.ABOUT_CHECK = False   # these tests drive OpenAI directly; the "is it about it?" gate has its own test
 import topic_engine as tg           # noqa: E402
 import topic_maps as tm             # noqa: E402
 from inventory import Page          # noqa: E402
-from llm_proposer_minimax import build_batch_user_prompt  # noqa: E402
+from llm_proposer import build_batch_user_prompt  # noqa: E402
 from models import Candidate, ExistingLink, LinkableNode  # noqa: E402
 
 _W = re.compile(r"[a-z]+")
@@ -190,7 +190,7 @@ class ClusterTest(unittest.TestCase):
         self.assertEqual(got[1], ("hub", "term"), "hub linked on the phrase Jev already scored")
         self.assertEqual(got[2], ("spoke", "already linked"), "an existing link counts")
         self.assertEqual(got[3][0], "spoke")
-        self.assertIn(got[3][1], ("term", "minimax"), "no phrase: Jev picks the paragraph and the words")
+        self.assertIn(got[3][1], ("term", "openai"), "no phrase: Jev picks the paragraph and the words")
         self.assertIn(4, got, "a loosely related page of the SAME subtopic is still aimed for")
         self.assertNotIn(5, got, "another subtopic, not closely related: left out")
         self.assertIn(("n2", "content refresh", 1), [(t.node_id, t.anchor, t.page.id) for t in p.term_links])
@@ -226,8 +226,8 @@ class ClusterTest(unittest.TestCase):
             p = self.plan(jev)
         finally:
             cl._pick_paragraphs = saved
-        in_n3 = sorted([pg.id for n, pg, _ in p.minimax if n == "n3"] + [t.page.id for t in p.term_links if t.node_id == "n3"])
-        self.assertEqual(in_n3, [1, 3, 4], "every page Jev placed there is linked there (directly or via MiniMax)")
+        in_n3 = sorted([pg.id for n, pg, _ in p.openai if n == "n3"] + [t.page.id for t in p.term_links if t.node_id == "n3"])
+        self.assertEqual(in_n3, [1, 3, 4], "every page Jev placed there is linked there (directly or via OpenAI)")
 
     def _place(self, phrase_fit, ranked=("n3", "n1")):
         """Page 3 (the checklist page) has no phrase in the post; Jev places it with set answers."""
@@ -245,14 +245,14 @@ class ClusterTest(unittest.TestCase):
         finally:
             cl._pick_paragraphs, cl._pick_phrases, cl._rate_phrases = saved
 
-    def test_good_words_are_linked_directly_without_minimax(self):
+    def test_good_words_are_linked_directly_without_openai(self):
         p = self._place(0.8)
         self.assertIn(("n3", "checklist", 3), [(t.node_id, t.anchor, t.page.id) for t in p.term_links])
-        self.assertNotIn(3, [pg.id for _, pg, _ in p.minimax])
+        self.assertNotIn(3, [pg.id for _, pg, _ in p.openai])
 
-    def test_weak_words_go_to_minimax_with_jevs_phrase_and_a_runner_up(self):
+    def test_weak_words_go_to_openai_with_jevs_phrase_and_a_runner_up(self):
         p = self._place(0.3)
-        self.assertIn(("n3", 3), [(n, pg.id) for n, pg, _ in p.minimax])
+        self.assertIn(("n3", 3), [(n, pg.id) for n, pg, _ in p.openai])
         self.assertEqual(p.phrases[("n3", 3)], "checklist")
         self.assertEqual(p.backups[3], ("n1", "checklist"))
 
@@ -283,7 +283,7 @@ class ClusterTest(unittest.TestCase):
 
 
 class ClusterPipelineTest(unittest.TestCase):
-    """The whole refresh: a cluster page no phrase names reaches MiniMax as a MUST LINK and gets
+    """The whole refresh: a cluster page no phrase names reaches OpenAI as a MUST LINK and gets
     applied as a short rewording that needs review; the hub is linked on its phrase."""
 
     def test_end_to_end(self):
@@ -355,8 +355,8 @@ class ClusterPipelineTest(unittest.TestCase):
         finally:
             tg.ON, tg.load, cl._rate, cl._pick_paragraphs, pipeline.propose_edits_for_nodes_batch = saved
         targets = {t["url"]: (t["kind"], t["status"]) for t in res.jev_stats.cluster_targets}
-        self.assertEqual(targets, {f"{B}/p1/": ("hub", "minimax"), f"{B}/p3/": ("spoke", "minimax")})
-        self.assertEqual(len(seen["must"]), 2, "MiniMax was told to link both paragraphs")
+        self.assertEqual(targets, {f"{B}/p1/": ("hub", "openai"), f"{B}/p3/": ("spoke", "openai")})
+        self.assertEqual(len(seen["must"]), 2, "OpenAI was told to link both paragraphs")
         self.assertEqual(seen["reword_first"], seen["must"], "no phrase names them: rewording comes first")
         self.assertEqual(len(nodes_seen["opts"]), 1, "both pages placed in one Jev request")
         reworded = [e for e in res.applied_edits if e.operation.value == "GENERATED_INJECTION"]

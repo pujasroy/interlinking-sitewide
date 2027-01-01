@@ -67,15 +67,15 @@ class KeepEditorLinksTest(unittest.TestCase):
                                                     Operation.URL_STRING_REPLACE, Operation.GENERATED_REPLACE,
                                                     Operation.REMOVE_LINK})
 
-    def test_minimax_is_told_to_reword_first_and_leave_links(self):
-        from llm_proposer_minimax import build_batch_user_prompt
+    def test_openai_is_told_to_reword_first_and_leave_links(self):
+        from llm_proposer import build_batch_user_prompt
         from models import Candidate, LinkableNode
         n = LinkableNode(node_id="n1", text="Many people pair medication with structured care.", tag_name="p")
         c = [Candidate(target_post_id=7, title="Intensive Outpatient Program", url="https://s.com/iop/")]
         prompt = build_batch_user_prompt([(n, c)], must_link={"n1"}, reword_first={"n1"}, keep_links=True)
         self.assertIn("SUGGESTED FOR THIS PARAGRAPH", prompt)
         self.assertIn("a link needs GENERATED_INJECTION", prompt)
-        import llm_proposer_minimax as mm
+        import llm_proposer as mm
         self.assertIn("Never touch, overlap or put an anchor inside an EXISTING LINK", mm.SYSTEM_PROMPT)
         self.assertNotIn("URL_REPLACE", mm.SYSTEM_PROMPT, "the slim prompt only knows how to add links")
         plain = build_batch_user_prompt([(n, c)], must_link={"n1"})

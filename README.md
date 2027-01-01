@@ -26,7 +26,7 @@ Two models, two jobs:
 | Model | Job | Why this model |
 |---|---|---|
 | **Jev** (TypeSafe) | *Decides*: which page a phrase or paragraph should link to | Cheap (~$0.042 per million input tokens), answers as probabilities and scores we can put thresholds on |
-| **MiniMax** | *Writes*: anchor text for the few fallback links, and topic names for topic maps | Good at language; used as little as possible |
+| **OpenAI** | *Writes*: anchor text for the few fallback links, and topic names for topic maps | Good at language; used as little as possible |
 
 ---
 
@@ -37,7 +37,7 @@ interlinking_sitewide/
 ├── core/               code both apps share (one copy - a fix here reaches both)
 │     jev_client.py        the Jev client, its answer cache and cost counter
 │     site_pages.py        reading a site: sitemap, a post's article, its internal links
-│     parser.py, models.py, page_types.py, sitemap_source.py, llm_proposer_minimax.py,
+│     parser.py, models.py, page_types.py, sitemap_source.py, llm_proposer.py,
 │     data_dir.py          where caches and .env live (this top folder)
 ├── map_app/            APP 1 - the topical map on its own   (also runs on its own)
 │     server.py            its server
@@ -78,8 +78,8 @@ Entry point: `pipeline.refresh_internal_links(post_id, wp, dry_run=True)`.
     │
  5 proposals ──────────── term links → INJECTION edits (anchor = the phrase, no LLM)
     │                     dead links → URL_REPLACE or REMOVE_LINK (no LLM)
-    │                     fallback   → llm_proposer_minimax.py writes the anchor
-    │                     cluster page no phrase names → MiniMax must link it there,
+    │                     fallback   → llm_proposer.py writes the anchor
+    │                     cluster page no phrase names → OpenAI must link it there,
     │                                  rewording ≤6 words if needed (always reviewed)
     │
  6 validator.py ───────── accept / reject each proposal with plain code
@@ -105,7 +105,7 @@ Entry point: `pipeline.refresh_internal_links(post_id, wp, dry_run=True)`.
    (URL_REPLACE) or unwrapped (REMOVE_LINK). A rule, not a judgment call, so no LLM.
 4. **Target selection** (`jev_linker.py`) – see section 2.
 5. **Proposals** – term links are already exact phrases, so they become edits directly.
-   Only fallback paragraphs go to MiniMax (section 3).
+   Only fallback paragraphs go to OpenAI (section 3).
 6. **Validator** (`validator.py`) – the anchor must be real text in that node, patchable
    (not starting inside a `<strong>`, not overlapping a link), the target page must exist and
    be published, not the post itself, and each page is linked at most once. The URL always
@@ -158,7 +158,7 @@ Editors link a short **term** to the page that explains it. So:
      agent-ready") links exactly those words - titles of 4+ words, or any title right after a pointer phrase;
    - after a **pointer phrase** ("check out our guide on X", "read our post about X", "see also: X") the
      phrase needs a lower fit (−0.15) and that mention is used; with no phrase match there, the paragraph
-     goes first in the fallback and MiniMax must link the reference.
+     goes first in the fallback and OpenAI must link the reference.
 6. **Placement nudges** (not bans) – a mention in a bullet counts 0.10 weaker; a link right
    next to another link (same paragraph, or the bullet after a linked bullet) moves to the
    page's next mention if that one scores within 0.10. If no link landed in the intro, the
@@ -184,9 +184,9 @@ shortlist stays.
 
 ---
 
-## 3. MiniMax logic (`llm_proposer_minimax.py`)
+## 3. OpenAI logic (`llm_proposer.py`)
 
-MiniMax only sees **fallback** paragraphs – term links never need it.
+OpenAI only sees **fallback** paragraphs – term links never need it.
 
 1. **Input per paragraph:** its text, the paragraphs before and after (context), its existing
    links, and Jev's pick (plus up to 2 other pages Jev rated "keep"), each as title + excerpt.
@@ -197,13 +197,13 @@ MiniMax only sees **fallback** paragraphs – term links never need it.
 4. **Output** – JSON proposals: INJECTION (link 1–4 existing words verbatim) or
    GENERATED_INJECTION (reword ≤6 words into an anchor that names the page – always marked
    *needs human review*, so the post is never auto-published with one).
-5. **Parsing** – `<think>…</think>` reasoning is stripped, the JSON is cut out of the reply,
-   every entry is validated against the `LinkProposal` schema. Rate limits and server errors
-   are retried with back-off.
+5. **Parsing** – the JSON is cut out of the reply and every entry is validated against the
+   `LinkProposal` schema. Rate limits and server errors are retried with back-off. A wrong key, no
+   credit or no access to the model stops the run at once and says what to fix.
 6. `pipeline.py` then rejects anchors over 5 words or breaking the anchor rules, and the
    validator checks the rest like any other proposal.
 
-MiniMax's API is OpenAI-compatible (`openai` package, MiniMax base URL, `MINIMAX_API_KEY`).
+It uses the `openai` package and `OPENAI_API_KEY`. The model is `OPENAI_MODEL` (default `gpt-6-luna`).
 
 ---
 
@@ -213,7 +213,7 @@ A **topical map** groups a site's pages into broad topics and subtopics.
 
 **Building a map** (once per site, a few minutes, ~$0.05 per 1,000 pages):
 1. sitemap → every page, typed; junk and other languages dropped → titles + metas
-2. **MiniMax names** broad topics and subtopics from the titles (one call)
+2. **OpenAI names** broad topics and subtopics from the titles (one call)
 3. **Jev sorts** every page into a broad topic, then into subtopic(s) of it
 4. **Page roles** (Jev, one cheap Choice per page): intro / howto / list / compare / product / news / other
 
@@ -223,7 +223,7 @@ section and each paragraph (~$0.02–0.10 per page).
 **Keeping the map current** (`topic_maps.place_pages`, runs at the start of every refresh):
 pages published after the map was built are placed without a rebuild.
 1. **Jev places** each new page the same way the build did: broad topic, then subtopic, with "none" allowed
-2. only if **nothing fits**, MiniMax proposes a new subtopic (told the existing ones, so it doesn't duplicate)
+2. only if **nothing fits**, OpenAI proposes a new subtopic (told the existing ones, so it doesn't duplicate)
 3. **Jev re-checks** the older pages of that broad topic against the new subtopic, so they join it too
 
 Over `TOPIC_PLACE_MAX` (300) new pages, the engine asks for a rebuild instead.
@@ -235,7 +235,7 @@ cluster; the subtopic's intro page is the **hub**, the rest are **spokes**.
    the hub post links up to 8 spokes. Pages the post already links count as done.
 3. each missing one is linked on a phrase Jev already scored for it in the term step (a
    cluster page needs only 0.40 there); if no phrase names it, Jev picks the paragraph where it
-   fits best and **MiniMax must link it there**, rewording up to 6 words if needed
+   fits best and **OpenAI must link it there**, rewording up to 6 words if needed
    (GENERATED_INJECTION, always marked for human review). Crowding still applies.
 
 **Topic order** (`TOPIC_PIPELINE=1`, post level only): after term
@@ -295,7 +295,7 @@ python3 -m unittest                                         # offline unit tests
 picks the folder, so the map app can still be deployed from here under a name of its own):
 - **sitewide-interlinking** (`APP_DIR=interlinking_app`): the topical map + interlinking app. Paid **Starter**
   instance (~$7/month) with a 1 GB disk at `/data` (~$0.25/month) and `ENGINE_DATA=/data`: it never
-  sleeps and keeps every site's pages, maps and Jev / MiniMax answers on the disk, so a site is paid
+  sleeps and keeps every site's pages, maps and Jev / OpenAI answers on the disk, so a site is paid
   for once - for every user, across restarts and deploys.
 
 **A whole website** (`/site` in the interlinking app, `site_run.py`): enter a URL and every blog post and
@@ -312,7 +312,7 @@ static page of the site gets its own suggestions, through exactly the same steps
    loses nothing (**Continue** does the pages left). All suggestions download as one CSV
 
 Suggestions only: nothing is written to the website. Fresh single refreshes in October cost $0.013-0.031 in Jev and took
-40 s to 5 min per page, so plan on roughly $1 per 50 pages plus MiniMax. Each page keeps its Jev answers in its own
+40 s to 5 min per page, so plan on roughly $1 per 50 pages plus OpenAI. Each page keeps its Jev answers in its own
 small file (`site_runs/<site>/jev/`), so the shared answer cache doesn't outgrow the server's memory, and
 checking a site again only pays for what changed.
 
@@ -324,7 +324,7 @@ that the map needs building again. To stop one from sleeping, ping its `/api/con
 minutes (e.g. a free UptimeRobot monitor); the free 750 hours a month cover one always-on service.
 
 Keys live in `.env` locally (git-ignored) or in Render's environment settings – never in
-the browser code: `TYPESAFE_API_KEY`, `MINIMAX_API_KEY`, optional `APP_PASSWORD` (sent as the
+the browser code: `TYPESAFE_API_KEY`, `OPENAI_API_KEY`, optional `APP_PASSWORD` (sent as the
 `X-App-Password` header).
 
 ---
@@ -351,7 +351,7 @@ the browser code: `TYPESAFE_API_KEY`, `MINIMAX_API_KEY`, optional `APP_PASSWORD`
 | `topic_engine.py` | interlinking_app | the map inside the engine: loading, placing new pages, topic order |
 | `cluster_linker.py` | interlinking_app | hub-and-spoke links for the post's own cluster |
 | `topic_maps.py` | map_app | build / score topical maps, page roles, place new pages (+ API routes) |
-| `llm_proposer_minimax.py` | core | MiniMax anchors for fallback and cluster links |
+| `llm_proposer.py` | core | OpenAI anchors for fallback and cluster links |
 | `validator.py` | interlinking_app | deterministic accept / reject |
 | `patcher.py` | interlinking_app | apply edits to the tree |
 | `render_report.py` | interlinking_app | before / after HTML report |
@@ -388,26 +388,27 @@ main functions.
 | `CLUSTER_LINKS` | 1 | hub-and-spoke links (with `TOPIC_PIPELINE=1`) |
 | `CLUSTER_BROAD_MIN` | 0.60 | fit a same-broad-topic page (another subtopic) needs; every page of the post's own subtopic is aimed for regardless |
 | `CLUSTER_WORDS_PER_LINK` | 50 | cap for huge clusters only: 1 cluster link per this many words of the post (min 3); cluster links don't count toward `LINK_CEILING` |
-| `INBOUND` / `INBOUND_TOP` / `INBOUND_MIN` | 1 / 10 / 0.50 | part 3: older posts that should link to the new one - Jev scores every other post in the new post's subtopic against it; the top 10 scoring at least 0.50 are suggested, best first. Each gets the link through the normal pipeline (Jev picks the paragraph and words, MiniMax rewords when needed), its own links untouched (`interlinking_app/inbound.py`) |
-| `INBOUND_COMMON_SHARE` | 0.30 | inbound anchors must name what sets the new post apart: a title word at least this share of the subtopic's titles have ("deepfake" in a deepfake cluster) doesn't count. Words that don't name it are reworded by MiniMax (2 tries, Jev checks each); if none works the older post is "not linked". Each run saves `inbound.json` |
-| `NAMING_BROAD_SAMPLE` / `NAMING_SUB_SAMPLE` / `NAMING_PARALLEL` / `NAMING_DEADLINE` | 400 / 250 / 4 / 240 | building a map: MiniMax names the broad topics from a sample of titles, Jev sorts every page into them, then MiniMax names each broad topic's subtopics from its own titles (4 at a time) - no single answer is big enough to run out of room; a broad topic it can't name keeps one subtopic of its own name |
+| `INBOUND` / `INBOUND_TOP` / `INBOUND_MIN` | 1 / 10 / 0.50 | part 3: older posts that should link to the new one - Jev scores every other post in the new post's subtopic against it; the top 10 scoring at least 0.50 are suggested, best first. Each gets the link through the normal pipeline (Jev picks the paragraph and words, OpenAI rewords when needed), its own links untouched (`interlinking_app/inbound.py`) |
+| `INBOUND_COMMON_SHARE` | 0.30 | inbound anchors must name what sets the new post apart: a title word at least this share of the subtopic's titles have ("deepfake" in a deepfake cluster) doesn't count. Words that don't name it are reworded by OpenAI (2 tries, Jev checks each); if none works the older post is "not linked". Each run saves `inbound.json` |
+| `NAMING_BROAD_SAMPLE` / `NAMING_SUB_SAMPLE` / `NAMING_PARALLEL` / `NAMING_DEADLINE` | 400 / 250 / 4 / 240 | building a map: OpenAI names the broad topics from a sample of titles, Jev sorts every page into them, then OpenAI names each broad topic's subtopics from its own titles (4 at a time) - no single answer is big enough to run out of room; a broad topic it can't name keeps one subtopic of its own name |
 | `SITE_CONFIRM_PAGES` / `SITE_MIN_WORDS` / `CRAWL_MAX_PAGES` | 100 / 60 / 300 | whole website: ask before starting on a site with more pages than this / skip pages with fewer words / most pages found by following links when there is no sitemap |
 | `MAX_RUNS` | 2 | refreshes running at once on the server; more wait their turn and see their place in the queue (each run's log shows only its own lines) |
 | `KEEP_EDITOR_LINKS` | 1 | web app: the editor's internal links stay (before and after), never repaired or linked twice; 0 = the old test mode (removed first) |
 | `EDITOR_REVIEW` | 1 | Jev re-checks every editor link; it moves to another page only when that page fits the editor's words clearly better |
 | `EDITOR_SWAP_MIN` / `EDITOR_SWAP_MARGIN` | 0.75 / 0.20 | how sure, and how much better than the editor's page, the new page must be (Jev's Choice must pick it too); always marked for review |
 | `ANCHOR_CHECK` | 1 | Jev picks how many words each anchor covers (the matched words, or up to `ANCHOR_SHIFT`=3 words wider / narrower, same sentence) |
-| `REWORD_CHECK` / `REWORD_KEEP` | 1 / 0.60 | Jev checks every MiniMax rewording (names the page, sentence still reads right) and drops it below this score |
-| `ABOUT_CHECK` / `ABOUT_KEEP` | 1 / 0.50 | before MiniMax is asked to link a page in a paragraph, Jev checks the paragraph really discusses the page's subject (not just a related topic); below this it isn't asked - forcing those made MiniMax change what sentences say. Paragraphs where the writer points to a page ("check out our guide on X") skip it |
-| `MINIMAX_MAX_OUTPUT_TOKENS` | 16000 | MiniMax's output budget per request (its thinking counts). MiniMax suggests, never forced: it links a page only if the paragraph discusses it, on 1-5 existing words or a rewritten phrase (up to 5 words added) whose 2-5 word part is the link |
-| `MINIMAX_PARALLEL` | 4 | MiniMax requests at once - one paragraph each (`MINIMAX_PARAGRAPHS_PER_REQUEST`, default 1); a failure only costs that paragraph |
-| `MINIMAX_TIMEOUT` | 300 | seconds without any streamed data before a request counts as stalled |
-| `MINIMAX_PROMPT` | slim | `slim`: MiniMax only adds links (INJECTION / GENERATED_INJECTION) on Jev's page; `full`: the old six-operation prompt |
-| `CLUSTER_PHRASE_DIRECT` | 0.60 | Jev picks the words for each cluster page in its paragraph; at this fit they are linked as they are (no MiniMax) |
-| `CLUSTER_RETRY` | 1 | a cluster page MiniMax didn't link gets two quick rounds: the same words with the reason it failed, then Jev's runner-up paragraph (`MINIMAX_RETRY_DEADLINE`=60s, one try each) |
+| `REWORD_CHECK` / `REWORD_KEEP` | 1 / 0.60 | Jev checks every OpenAI rewording (names the page, sentence still reads right) and drops it below this score |
+| `ABOUT_CHECK` / `ABOUT_KEEP` | 1 / 0.50 | before OpenAI is asked to link a page in a paragraph, Jev checks the paragraph really discusses the page's subject (not just a related topic); below this it isn't asked - forcing those made OpenAI change what sentences say. Paragraphs where the writer points to a page ("check out our guide on X") skip it |
+| `OPENAI_MODEL` / `OPENAI_REASONING` | gpt-6-luna / medium | the OpenAI model, and how much it thinks (`none`, `low`, `medium`, `high`); left out for models that don't take it |
+| `OPENAI_MAX_OUTPUT_TOKENS` | 16000 | OpenAI's output budget per request (its thinking counts). OpenAI suggests, never forced: it links a page only if the paragraph discusses it, on 1-5 existing words or a rewritten phrase (up to 5 words added) whose 2-5 word part is the link |
+| `OPENAI_PARALLEL` | 4 | OpenAI requests at once - one paragraph each (`OPENAI_PARAGRAPHS_PER_REQUEST`, default 1); a failure only costs that paragraph |
+| `OPENAI_DEADLINE` | 120 | seconds one answer may take, thinking included; after that it is asked again with less thinking |
+| `OPENAI_PROMPT` | slim | `slim`: OpenAI only adds links (INJECTION / GENERATED_INJECTION) on Jev's page; `full`: the old six-operation prompt |
+| `CLUSTER_PHRASE_DIRECT` | 0.60 | Jev picks the words for each cluster page in its paragraph; at this fit they are linked as they are (no OpenAI) |
+| `CLUSTER_RETRY` | 1 | a cluster page OpenAI didn't link gets two quick rounds: the same words with the reason it failed, then Jev's runner-up paragraph (`OPENAI_RETRY_DEADLINE`=60s, one try each) |
 | `CLUSTER_RELATED_LINE` / `CLUSTER_RELATED_MIN` / `CLUSTER_RELATED_MAX` | 1 / 0.80 / 3 | the safety net: a cluster page at least this related that is still unlinked gets a "Related: <link>" line after its paragraph (always reviewed) - one page per line, the best Jev fit for that paragraph; at most 3 lines per post |
 | `JEV_MOCK` | 0 | 1 = offline fake Jev (free, meaningless) |
-| `MAX_ANCHOR_WORDS` / `MAX_REWORD_WORDS` | 5 / 6 | MiniMax anchor limits |
+| `MAX_ANCHOR_WORDS` / `MAX_REWORD_WORDS` | 5 / 6 | OpenAI anchor limits |
 
 The full list, with the measurements behind each value, is in the headers of
 `term_linker.py`, `jev_linker.py` and `topic_engine.py`.
@@ -416,6 +417,7 @@ The full list, with the measurements behind each value, is in the headers of
 
 ```bash
 pip3 install -r requirements.txt
-printf 'TYPESAFE_API_KEY=...\nMINIMAX_API_KEY=...\n' > .env    # then put your real keys in .env
+cp .env.example .env         # then put your real keys in .env
+python3 check_keys.py        # one tiny request to each: do the keys work?
 ```
 `.env` is git-ignored; never commit it or paste keys anywhere else.

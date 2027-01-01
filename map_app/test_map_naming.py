@@ -1,8 +1,8 @@
 """
 test_map_naming.py - naming a big site's topics with a model that thinks in proportion to what it's
-given (like MiniMax-M3): the old one-shot naming runs out of room on a Zapier-size site; the new
+given (like OpenAI-M3): the old one-shot naming runs out of room on a Zapier-size site; the new
 flow (broad topics from a sample, then each broad topic's subtopics from its own titles) finishes,
-and a broad topic MiniMax can't name still gets a subtopic.
+and a broad topic OpenAI can't name still gets a subtopic.
     python3 -m unittest test_map_naming
 """
 import json
@@ -13,11 +13,11 @@ import unittest
 from types import SimpleNamespace as NS
 
 os.environ["ENGINE_DATA"] = tempfile.mkdtemp()
-os.environ.setdefault("MINIMAX_API_KEY", "test")
+os.environ.setdefault("OPENAI_API_KEY", "test")
 import _paths  # noqa: E402,F401
 import topic_maps as tm  # noqa: E402
 import jev_client as jl  # noqa: E402
-import llm_proposer_minimax as mm  # noqa: E402
+import llm_proposer as mm  # noqa: E402
 
 SUBJECTS = {"Automation": ["workflow automation", "zap triggers", "multi-step zaps", "webhooks"],
             "Sales": ["crm pipelines", "lead scoring", "sales emails", "deal tracking"],
@@ -36,9 +36,9 @@ def big_site(n=4000):
     return pages[:n]
 
 
-class ThinkingMiniMax:
+class ThinkingOpenAI:
     """Thinks ~200 characters per title it's given before answering; the answer is cut off once
-    the output room (max_tokens * 4 characters) is used up. A prompt naming 'Productivity' never
+    the output room (max_completion_tokens * 4 characters) is used up. A prompt naming 'Productivity' never
     finishes (it thinks forever) - to test a broad topic that can't be named."""
     def __init__(self):
         self.calls = []
@@ -48,7 +48,7 @@ class ThinkingMiniMax:
         system, prompt = kw["messages"][0]["content"], kw["messages"][1]["content"]
         titles = prompt.count("\n- ")
         self.calls.append(titles)
-        room = kw["max_tokens"] * 4
+        room = kw["max_completion_tokens"] * 4
         think = 200 * titles
         if "Subject area: Productivity" in prompt:
             think = 10 ** 9
@@ -101,7 +101,7 @@ class WordJev:
 
 class NamingTest(unittest.TestCase):
     def setUp(self):
-        self.mm = ThinkingMiniMax()
+        self.mm = ThinkingOpenAI()
         self.saved = (mm._client, tm.MOCK, tm._jev, tm.NAMING_DEADLINE)
         mm._client = NS(with_options=lambda **k: self.mm, chat=self.mm.chat)
         tm.MOCK = False
@@ -124,7 +124,7 @@ class NamingTest(unittest.TestCase):
         names = {t["name"] for t in m["topics"]}
         for s in SUBJECTS["Sales"] + SUBJECTS["Automation"] + SUBJECTS["Marketing"]:
             self.assertIn(s.title(), names)
-        self.assertIn("Productivity", names, "a broad topic MiniMax couldn't name keeps one subtopic")
+        self.assertIn("Productivity", names, "a broad topic OpenAI couldn't name keeps one subtopic")
         self.assertTrue(all(c <= max(tm.NAMING_BROAD_SAMPLE, tm.NAMING_SUB_SAMPLE) for c in self.mm.calls),
                         "no request carries more titles than the small steps allow")
         placed = sum(1 for row in m["pages"] if row[4])

@@ -1,5 +1,5 @@
 """
-test_cluster_chain.py - a cluster page keeps getting chances until it's linked: MiniMax rewords
+test_cluster_chain.py - a cluster page keeps getting chances until it's linked: OpenAI rewords
 Jev's words; a refused or missing answer is retried with the reason (quick); then the runner-up
 paragraph; a very close page with nowhere to go gets a "Related:" line.
     python3 -m unittest test_cluster_chain
@@ -16,7 +16,7 @@ import jev_linker  # noqa: E402
 import pipeline  # noqa: E402
 import term_linker as tl  # noqa: E402
 
-tl.ABOUT_CHECK = False   # these tests drive MiniMax directly; the "is it about it?" gate has its own test
+tl.ABOUT_CHECK = False   # these tests drive OpenAI directly; the "is it about it?" gate has its own test
 import test_jev_pipeline as T  # noqa: E402
 from inventory import Inventory  # noqa: E402
 from jev_client import JevStats  # noqa: E402
@@ -27,7 +27,7 @@ PAGES = {3: ("n0", 0.90), 4: ("n2", 0.85), 5: ("n7", 0.88), 6: ("n7", 0.50)}
 
 
 class ChainTest(unittest.TestCase):
-    def run_post(self, minimax, related=True):
+    def run_post(self, openai, related=True):
         wp = T.FakeWP(n_filler=0)
         wp.repair_links = False
         wp.allow_related_line = related
@@ -50,17 +50,17 @@ class ChainTest(unittest.TestCase):
 
         def batch(items, **kw):
             calls.append({"nodes": [n.node_id for n, _ in items], **{k: kw.get(k) for k in ("quick", "words", "feedback")}})
-            return minimax(len(calls), items, kw)
+            return openai(len(calls), items, kw)
         saved = (pipeline.select_targets, pipeline.propose_edits_for_nodes_batch, tl.REWORD_CHECK)
         pipeline.select_targets, pipeline.propose_edits_for_nodes_batch, tl.REWORD_CHECK = fake_select, batch, False
         try:
-            res = pipeline.refresh_internal_links(1, wp, dry_run=True, inventory=Inventory(f"chain_{id(minimax)}"))
+            res = pipeline.refresh_internal_links(1, wp, dry_run=True, inventory=Inventory(f"chain_{id(openai)}"))
         finally:
             pipeline.select_targets, pipeline.propose_edits_for_nodes_batch, tl.REWORD_CHECK = saved
         return res, calls
 
     def test_the_chain(self):
-        def minimax(round_no, items, kw):
+        def openai(round_no, items, kw):
             out = []
             for n, cands in items:
                 for c in cands:
@@ -77,11 +77,11 @@ class ChainTest(unittest.TestCase):
                         out.append(LinkProposal(node_id=n.node_id, operation=Operation.INJECTION,
                                                 new_anchor_text="content refresh", target_post_id=pid))
             return out
-        res, calls = self.run_post(minimax)
+        res, calls = self.run_post(openai)
         html = res.new_html
         self.assertEqual(len(calls), 3, "round 1, a quick retry with feedback, the runner-up paragraph")
         self.assertFalse(calls[0]["quick"])
-        self.assertEqual(calls[0]["words"], {"n2": {4: "title tags"}}, "MiniMax is handed Jev's words")
+        self.assertEqual(calls[0]["words"], {"n2": {4: "title tags"}}, "OpenAI is handed Jev's words")
         self.assertTrue(calls[1]["quick"] and calls[2]["quick"])
         self.assertIn("refused", calls[1]["feedback"]["n2"][4], "the retry is told why")
         self.assertIn("left this page out", calls[1]["feedback"]["n0"][3])
@@ -113,13 +113,13 @@ class ChainTest(unittest.TestCase):
         self.assertNotIn("Related:", res.new_html)
 
     def test_first_round_success_costs_one_round(self):
-        def minimax(round_no, items, kw):
+        def openai(round_no, items, kw):
             return [LinkProposal(node_id=n.node_id, operation=Operation.INJECTION, new_anchor_text=w,
                                  target_post_id=c.target_post_id)
                     for n, cands in items for c in cands
                     for w in [{3: "broken internal links", 4: "title tags", 5: "content refresh",
                                6: "lost rankings"}[c.target_post_id]]]
-        res, calls = self.run_post(minimax)
+        res, calls = self.run_post(openai)
         self.assertEqual(len(calls), 1)
         self.assertNotIn("Related:", res.new_html)
 

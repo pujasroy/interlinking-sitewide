@@ -54,6 +54,7 @@ from pydantic import BaseModel
 import _paths  # noqa: F401  (finds the shared core/ folder)
 import data_dir
 import jev_client
+from llm_proposer import AccountError
 from site_pages import norm, site_root
 from sitemap_source import stable_id
 
@@ -218,7 +219,7 @@ class SiteRun:
         with self.engine.log_to(self):
             try:
                 fn(*args)
-            except ValueError as exc:                # a message meant for the user (no sitemap, wrong address, ...)
+            except (ValueError, AccountError) as exc:    # a message meant for the user (no sitemap, no credit, ...)
                 self.status, self.error = "error", str(exc)
             except Exception as exc:
                 traceback.print_exc()
@@ -318,7 +319,10 @@ class SiteRun:
             self._touch(row, status="failed", note=note)
             with self._lock:
                 self._failures += 1
-                if self._failures >= MAX_ENGINE_FAILURES and not self.error:      # no key, no credit, Jev down, ...
+                if isinstance(exc, AccountError) and not self.error:
+                    self.stopping = True
+                    self.error = f"{note} Then press Continue."
+                elif self._failures >= MAX_ENGINE_FAILURES and not self.error:    # no key, no credit, Jev down, ...
                     self.stopping = True
                     self.error = f"{self._failures} pages in a row failed, so the run stopped. The last one said: {note}"
             return
@@ -334,7 +338,7 @@ class SiteRun:
             self.total_seconds += time.time() - t0
             self.timed += 1
             self._touch(row, status="done", links=len(sug), review=sum(1 for s in sug if s["needs_review"]),
-                        note="MiniMax gave no answer for some paragraphs, so a few links may be missing"
+                        note="OpenAI gave no answer for some paragraphs, so a few links may be missing"
                              if result["incomplete"] else "")
             for s in sug:                            # links INTO the other pages
                 target = self.rows.get(str(stable_id(s["url"] or "")))

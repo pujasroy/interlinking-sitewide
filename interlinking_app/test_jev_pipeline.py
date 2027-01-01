@@ -4,7 +4,7 @@ test_jev_pipeline.py - end-to-end check of the Jev-wired pipeline, offline.
 No network, no keys, no cost:
   * WordPress is faked in memory (FakeWP below)
   * Jev runs in mock mode (word overlap stand-in)
-  * MiniMax is replaced by a stub that injects a link on a verbatim phrase
+  * OpenAI is replaced by a stub that injects a link on a verbatim phrase
 
 What it proves: inventory sync + delta, Jev stage flow, dead-link repair
 from Jev's pick, review-flag propagation, validator/patcher/safety checks,
@@ -28,7 +28,7 @@ os.environ["JEV_ANSWER_CACHE"] = os.path.join(TMP, "answers.json")
 os.environ["JEV_QUIET"] = "1"
 os.environ["LINK_DENSITY"] = "10"   # the test post is tiny; don't let the budget hide behaviour
 
-# ---- stub MiniMax before pipeline imports it ------------------------------
+# ---- stub OpenAI before pipeline imports it ------------------------------
 from models import LinkProposal, Operation  # noqa: E402
 
 CALLS = []
@@ -50,8 +50,8 @@ def _stub_batch(nodes_and_candidates, all_nodes_in_order=None, return_debug=Fals
     return out
 
 
-import llm_proposer_minimax  # noqa: E402
-llm_proposer_minimax.propose_edits_for_nodes_batch = _stub_batch   # only the MiniMax call is faked
+import llm_proposer  # noqa: E402
+llm_proposer.propose_edits_for_nodes_batch = _stub_batch   # only the OpenAI call is faked
 
 import pipeline  # noqa: E402
 pipeline.propose_edits_for_nodes_batch = _stub_batch                # in case pipeline was imported earlier
@@ -152,7 +152,7 @@ class JevPipelineTest(unittest.TestCase):
             if n.tag_name in ("h2", "h3") or "Sign up" in n.text:
                 self.assertNotIn(n.node_id, considered, f"{n.tag_name} {n.text!r} should be skipped")
 
-        # term links are deterministic INJECTIONs; MiniMax (if used at all) only sees <=3 pages
+        # term links are deterministic INJECTIONs; OpenAI (if used at all) only sees <=3 pages
         self.assertGreater(res.jev_stats.term_links, 0, "term-first should find links")
         for call in CALLS:
             for node, cands in call:
@@ -273,7 +273,7 @@ class AssignmentTest(unittest.TestCase):
 
 
 import term_linker  # noqa: E402
-term_linker.ABOUT_CHECK = False   # these tests drive MiniMax directly; the gate has its own test
+term_linker.ABOUT_CHECK = False   # these tests drive OpenAI directly; the gate has its own test
 
 
 class TermTest(unittest.TestCase):
@@ -762,7 +762,7 @@ class ExternalLinksUntouchedTest(unittest.TestCase):
 
 
 class RewordingTest(unittest.TestCase):
-    """MiniMax may reword a short loose phrase into an anchor that names the page - always for review."""
+    """OpenAI may reword a short loose phrase into an anchor that names the page - always for review."""
 
     PHRASE = "pages that lost rankings"              # real text in FakeWP post 1's last paragraph
 
@@ -809,7 +809,7 @@ class RewordingTest(unittest.TestCase):
         self.assertTrue(any("Rewording would replace" in r for _, r in res.rejected), res.rejected)
 
 
-class MiniMaxFilterTest(unittest.TestCase):
+class OpenAIFilterTest(unittest.TestCase):
     def test_long_anchors_are_rejected_before_validation(self):
         wp = FakeWP(n_filler=0)
         os.environ["JEV_FALLBACK"] = "1"

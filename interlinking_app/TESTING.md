@@ -19,7 +19,7 @@ Prints Jev cost, the edits, and the score. Compare runs:
 python3 run_case.py tests/zapier-ai-orchestration --compare v3 v4
 ```
 Free offline check of the plumbing: `JEV_MOCK=1 python3 run_case.py ...`
-(Jev is faked; MiniMax still runs for fallback paragraphs unless `JEV_FALLBACK=0`).
+(Jev is faked; OpenAI still runs for fallback paragraphs unless `JEV_FALLBACK=0`).
 
 ## Test across many sites at once
 
@@ -164,10 +164,10 @@ for the answer key.
    page for exactly that thing - a feature, integration or how-to ("Zoho Projects" ->
    the Zoho Projects integration post). `TERM_QUESTION=explainer` = explainer pages only. Old URLs of the post itself (same title,
    e.g. a redirected slug) are never link targets.
-2. **Fallback** (`jev_linker.py` Stages 1-3 + MiniMax): paragraphs no term covered, only when
-   Jev is very sure (`FALLBACK_MIN`), capped at `FALLBACK_SHARE` of the budget. MiniMax writes
+2. **Fallback** (`jev_linker.py` Stages 1-3 + OpenAI): paragraphs no term covered, only when
+   Jev is very sure (`FALLBACK_MIN`), capped at `FALLBACK_SHARE` of the budget. OpenAI writes
    the anchor (1-4 word noun phrase rules; anchors over `MAX_ANCHOR_WORDS` are rejected).
-   When the paragraph only talks about the page's topic in loose words, MiniMax may
+   When the paragraph only talks about the page's topic in loose words, OpenAI may
    **reword** a short phrase (at most `MAX_REWORD_WORDS`, 6) into an anchor that names it
    ("pages losing traction" -> "decaying content pages"). Reworded links are always
    marked NEEDS HUMAN REVIEW and the post is never auto-published with one.

@@ -167,7 +167,7 @@ class InboundTest(unittest.TestCase):
 
     def test_words_that_dont_name_the_new_post_get_reworded(self):
         from types import SimpleNamespace as NS
-        import llm_proposer_minimax as mm
+        import llm_proposer as mm
         page = NS(title="Can I Detox From Alcohol at Home?", meta="", page_type="blog", outline="")
         self.assertFalse(inbound.names_page("stopping without medical supervision", page.title))
         self.assertTrue(inbound.names_page("alcohol detox", page.title))

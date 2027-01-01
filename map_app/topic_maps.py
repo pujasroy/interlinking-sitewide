@@ -6,11 +6,11 @@ WHERE IT SITS
   map_app/: the map app's logic (server.py serves it; /api/maps routes from make_router).
   The interlinking app uses it too (interlinking_app/topic_engine.py reads the saved maps and
   places new pages; the web app shows the map). Two models split the work:
-  MiniMax NAMES the topics (one call per site); Jev SORTS pages into them and SCORES.
+  OpenAI NAMES the topics (one call per site); Jev SORTS pages into them and SCORES.
 
   build a map (once per site, a few minutes):
     sitemap -> every page (typed, junk and other languages left out) -> titles + meta
-    descriptions -> MiniMax names broad topics and subtopics -> Jev sorts every page
+    descriptions -> OpenAI names broad topics and subtopics -> Jev sorts every page
     into a broad topic, then into subtopic(s) of it                  -> maps/<host>/map.json
 
   score a page (on demand, cached):
@@ -31,7 +31,7 @@ Environment:
 MAIN NAMES
   start(kind, host, target, fn) -> MapJob   run a build / score in a background thread, with progress
   build_map / build_from_pages  the build itself       name_topics / sort_pages  its steps
-  place_pages(host, m, pages, jev)  add pages published after the build (Jev places them; MiniMax
+  place_pages(host, m, pages, jev)  add pages published after the build (Jev places them; OpenAI
                                 names a new subtopic only when nothing fits; older pages may join it)
   score_page(job, host, url, ...)  topic ratings for one page       load_map(host)
   make_router(check, ...)       the FastAPI routes
@@ -67,12 +67,12 @@ MAP_MAX_PAGES = int(os.environ.get("MAP_MAX_PAGES", "6000"))
 MAX_PAGES_TO_FETCH = int(os.environ.get("MAX_PAGES_TO_FETCH", "1500"))
 MAX_SUBTOPICS = 120
 NAMING_SAMPLE = 1500          # (the old one-shot naming; the offline demo still uses it)
-# Naming in small steps, so no single MiniMax answer is big enough to think itself out of output
+# Naming in small steps, so no single OpenAI answer is big enough to think itself out of output
 # room (M3 thinks before it writes - 1,500 titles in one request ran out at ~124,000 characters):
 #   1 broad topics from a sample of NAMING_BROAD_SAMPLE titles
 #   2 Jev sorts every page into a broad topic
 #   3 each broad topic's subtopics from that topic's own titles (NAMING_SUB_SAMPLE at most),
-#     NAMING_PARALLEL at a time; a broad topic MiniMax can't name keeps one subtopic of its own name
+#     NAMING_PARALLEL at a time; a broad topic OpenAI can't name keeps one subtopic of its own name
 NAMING_BROAD_SAMPLE = int(os.environ.get("NAMING_BROAD_SAMPLE", "400"))
 NAMING_SUB_SAMPLE = int(os.environ.get("NAMING_SUB_SAMPLE", "250"))
 NAMING_PARALLEL = int(os.environ.get("NAMING_PARALLEL", "4"))
@@ -225,7 +225,7 @@ class MapJob:
 
 JOBS: Dict[str, MapJob] = {}
 # How many jobs of each kind run at the same time. More = less waiting, but more memory on
-# the (small, free) server and more parallel Jev / MiniMax requests (rate limits).
+# the (small, free) server and more parallel Jev / OpenAI requests (rate limits).
 PARALLEL = {"map": max(1, int(os.environ.get("MAP_PARALLEL", "3"))),
             "page": max(1, int(os.environ.get("PAGE_PARALLEL", "3")))}
 _SLOTS = {kind: threading.BoundedSemaphore(n) for kind, n in PARALLEL.items()}
@@ -285,7 +285,7 @@ def read_site(job: MapJob, site: str, sitemaps: List[str]) -> List[Dict]:
 
 
 # ==========================================================================
-# 2. name the topics (MiniMax)
+# 2. name the topics (OpenAI)
 # ==========================================================================
 NAMING_SYSTEM = """You organise a website's pages into topical clusters for internal linking.
 Return JSON only: {"topics": [{"name": "...", "subtopics": [{"name": "...", "about": "...", "not_for": "..."}]}]}
@@ -333,12 +333,12 @@ def _title_line(p) -> str:
 
 def name_broads(job: MapJob, host: str, pages: List[Dict]) -> List[Dict]:
     """Step 1: the site's broad topics, from a sample of its titles. [{"name", "about"}]"""
-    import llm_proposer_minimax as mm
+    import llm_proposer as mm
     rows = [p for p in pages if p["type"] not in SKIP_TYPES and p["title"]]
     random.Random(7).shuffle(rows)
     rows = rows[:NAMING_BROAD_SAMPLE]
-    job.set("naming", f"Naming the site's broad topics (MiniMax reads {len(rows):,} page titles)...")
-    data = _stream_minimax(mm, f"Website: {host}\n\nPage titles (a sample):\n"
+    job.set("naming", f"Naming the site's broad topics (OpenAI reads {len(rows):,} page titles)...")
+    data = _stream_openai(mm, f"Website: {host}\n\nPage titles (a sample):\n"
                            + "\n".join(f"- {_title_line(p)}" for p in rows),
                            job, system=BROAD_SYSTEM, key="broad", what="naming the broad topics")
     out, seen = [], set()
@@ -348,7 +348,7 @@ def name_broads(job: MapJob, host: str, pages: List[Dict]) -> List[Dict]:
             seen.add(name.lower())
             out.append({"name": name, "about": (b.get("about") or "").strip()})
     if not out:
-        raise ValueError("MiniMax didn't return any broad topics - try again.")
+        raise ValueError("OpenAI didn't return any broad topics - try again.")
     return out[:15]
 
 
@@ -356,12 +356,12 @@ def name_subtopics(job: MapJob, host: str, pages: List[Dict], broads: List[Dict]
                    members: Dict[int, List[int]]) -> List[Dict]:
     """Step 3: each broad topic's subtopics from its own pages' titles, several broad topics at once.
     members: {broad index: page indexes mainly about it}. Returns flat [{"broad", "name", "about", "not_for"}]."""
-    import llm_proposer_minimax as mm
+    import llm_proposer as mm
     sizes = {bi: len(ix) for bi, ix in members.items() if ix}
     total = sum(sizes.values()) or 1
     budget = max(8, min(MAX_SUBTOPICS, round(total / 6)))
     caps = {bi: max(1, min(25, round(budget * n / total))) for bi, n in sizes.items()}
-    job.set("naming", f"Naming the subtopics of {len(sizes)} broad topics, {NAMING_PARALLEL} at a time (MiniMax)...")
+    job.set("naming", f"Naming the subtopics of {len(sizes)} broad topics, {NAMING_PARALLEL} at a time (OpenAI)...")
     done = {"n": 0}
 
     def one(bi):
@@ -373,11 +373,11 @@ def name_subtopics(job: MapJob, host: str, pages: List[Dict], broads: List[Dict]
                   + f"\nUse at most {caps[bi]} subtopics (a hard limit).\n\nPage titles in this subject area:\n"
                   + "\n".join(f"- {_title_line(p)}" for p in rows))
         try:
-            data = _stream_minimax(mm, prompt, job, attempts=2, system=SUB_SYSTEM, key="subtopics",
+            data = _stream_openai(mm, prompt, job, attempts=2, system=SUB_SYSTEM, key="subtopics",
                                    what=f"naming the subtopics of {b['name']}", quiet_stage=True)
             subs = [s for s in data.get("subtopics", []) if isinstance(s, dict) and (s.get("name") or "").strip()]
         except ValueError as exc:         # this broad topic only: it keeps one subtopic of its own name
-            job.log(f"{b['name']}: no subtopics from MiniMax ({str(exc)[:160]}) - using one subtopic for it")
+            job.log(f"{b['name']}: no subtopics from OpenAI ({str(exc)[:160]}) - using one subtopic for it")
             subs = []
         if not subs:
             subs = [{"name": b["name"], "about": b["about"], "not_for": ""}]
@@ -430,13 +430,13 @@ def _json_in(text: str, key: str) -> Optional[Dict]:
     return None
 
 
-def _stream_minimax(mm, prompt: str, job: MapJob, attempts: int = 3, system: str = None,
+def _stream_openai(mm, prompt: str, job: MapJob, attempts: int = 3, system: str = None,
                     key: str = "topics", what: str = "naming the topics", quiet_stage: bool = False) -> Dict:
     """
-    One MiniMax answer, streamed, parsed as a JSON object holding `key`. MiniMax thinks before
+    One OpenAI answer, streamed, parsed as a JSON object holding `key`. OpenAI thinks before
     it writes, and a long topic list can take minutes: a plain request is cut off after the
     client's timeout, while streaming keeps the connection busy and shows live progress.
-    Some MiniMax models put the answer inside their reasoning, or spend the whole output budget
+    Some OpenAI models put the answer inside their reasoning, or spend the whole output budget
     thinking: the JSON is looked for in both, and a try without an answer is repeated (the
     retry asks for less thinking).
     """
@@ -444,15 +444,12 @@ def _stream_minimax(mm, prompt: str, job: MapJob, attempts: int = 3, system: str
     problem = ""
     for attempt in range(1, attempts + 1):
         t0, reasoning, out, finish = time.time(), [], [], None
-        extra = {"extra_body": {"reasoning_effort": "low"}} if attempt == 2 else {}
         try:
-            with getattr(mm, "_SLOT", None) or contextlib.nullcontext():   # the server-wide MiniMax limit
+            with getattr(mm, "_SLOT", None) or contextlib.nullcontext():   # the server-wide OpenAI limit
                 t0 = time.time()
                 stream = client.chat.completions.create(
-                    model=mm.MINIMAX_MODEL, temperature=0.1, max_tokens=max(NAMING_MAX_TOKENS, mm._MAX_OUTPUT_TOKENS),
-                    stream=True,
-                    messages=[{"role": "system", "content": system or NAMING_SYSTEM}, {"role": "user", "content": prompt}],
-                    **extra)
+                    **mm.request_settings(system or NAMING_SYSTEM, prompt, quick=attempt == 2,
+                                          max_tokens=max(NAMING_MAX_TOKENS, mm._MAX_OUTPUT_TOKENS)))
                 too_long = False
                 for chunk in stream:
                     if time.time() - t0 > NAMING_DEADLINE:     # thinking in circles: stop and ask again
@@ -474,11 +471,15 @@ def _stream_minimax(mm, prompt: str, job: MapJob, attempts: int = 3, system: str
                         out.append(d.content)
                     written = sum(len(x) for x in out)
                     if not quiet_stage:
-                        job.stage = (f"MiniMax is {what}: {round(time.time() - t0)}s, "
+                        job.stage = (f"OpenAI is {what}: {round(time.time() - t0)}s, "
                                      + (f"{written:,} characters written" if written > 200 or not reasoning else "thinking"))
         except Exception as exc:          # dropped connection, 5xx, rate limit: start that answer again
+            if mm.account_error(exc):     # wrong key, no credit: asking again won't help
+                raise mm.account_error(exc) from exc
+            if mm.refused_reasoning(exc):
+                continue
             problem = f"{type(exc).__name__}: {str(exc)[:160]}"
-            job.log(f"MiniMax answer interrupted ({problem}), retry {attempt}/{attempts}")
+            job.log(f"OpenAI answer interrupted ({problem}), retry {attempt}/{attempts}")
             time.sleep(5 * attempt)
             continue
         content, thought = "".join(out), "".join(reasoning)
@@ -490,19 +491,19 @@ def _stream_minimax(mm, prompt: str, job: MapJob, attempts: int = 3, system: str
         if too_long:
             problem = (f"no answer within {NAMING_DEADLINE:.0f}s ({len(content):,} characters so far, mostly "
                        "thinking)")
-        job.log(f"MiniMax answered without the list - {problem}; retry {attempt}/{attempts}")
+        job.log(f"OpenAI answered without the list - {problem}; retry {attempt}/{attempts}")
         time.sleep(3)
-    raise ValueError(f"MiniMax ({mm.MINIMAX_MODEL}) didn't return the list while {what}: {problem}. "
+    raise ValueError(f"OpenAI ({mm.OPENAI_MODEL}) didn't return the list while {what}: {problem}. "
                      "Try again in a minute; if it keeps happening, the model may have changed.")
 
 
 def name_topics(job: MapJob, host: str, pages: List[Dict]) -> List[Dict]:
     rows = [p for p in pages if p["type"] not in SKIP_TYPES and p["title"]]
     n_sub = max(8, min(MAX_SUBTOPICS, round(len(pages) / 6)))
-    job.set("naming", f"Naming the site's topics (MiniMax reads {min(len(rows), NAMING_SAMPLE):,} page titles)...")
+    job.set("naming", f"Naming the site's topics (OpenAI reads {min(len(rows), NAMING_SAMPLE):,} page titles)...")
     if MOCK:
         return _mock_topics(rows)
-    import llm_proposer_minimax as mm
+    import llm_proposer as mm
     random.Random(7).shuffle(rows)
     rows = rows[:NAMING_SAMPLE]
 
@@ -511,18 +512,18 @@ def name_topics(job: MapJob, host: str, pages: List[Dict]) -> List[Dict]:
         return ((f"[{kind}] " if kind else "") + p["title"] + (f" — {p['meta'][:200]}" if p["meta"] else ""))[:160]
 
     def ask(prompt):
-        return _stream_minimax(mm, prompt, job)
+        return _stream_openai(mm, prompt, job)
     data = ask(f"Website: {host}\nUse at most {n_sub} subtopics in total (a hard limit).\n\nPage titles:\n"
                + "\n".join(f"- {line(p)}" for p in rows))
     topics = _flat(data)
     if len(topics) > n_sub * 1.3:
-        job.log(f"{len(topics)} subtopics proposed, asking MiniMax to merge them to {n_sub}")
+        job.log(f"{len(topics)} subtopics proposed, asking OpenAI to merge them to {n_sub}")
         data = ask(f"Website: {host}\nThis topic list has {len(topics)} subtopics. Merge the closest ones so "
                    f"there are at most {n_sub} subtopics in total, keeping the same JSON format.\n\n"
                    + json.dumps(data, ensure_ascii=False))
         topics = _flat(data)
     if not topics:
-        raise ValueError("MiniMax didn't return a topic list - try again.")
+        raise ValueError("OpenAI didn't return a topic list - try again.")
     return topics
 
 
@@ -623,7 +624,7 @@ def build_from_pages(job: MapJob, host: str, site: str, pages: List[Dict], sitem
             topics = name_topics(job, host, pages)
             broads = list(dict.fromkeys(t["broad"] for t in topics))
             sort_pages(job, host, pages, broads, topics, jev)
-        else:                                      # small steps: no MiniMax answer too big to finish
+        else:                                      # small steps: no OpenAI answer too big to finish
             named = name_broads(job, host, pages)
             broads = [b["name"] for b in named]
             queue = sort_into_broads(job, host, pages, broads, {b["name"]: {"about": b["about"]} for b in named}, jev)
@@ -730,7 +731,7 @@ def place_pages(host: str, m: Dict, new_pages: List[Dict], jev, job: Optional["M
     """
     Add pages the map doesn't know yet (published after it was built) - without a rebuild.
       1  Jev sorts them exactly like the build did: broad topic, then subtopic ("none" allowed)
-      2  only pages that fit no subtopic go to MiniMax, which proposes new subtopic(s)
+      2  only pages that fit no subtopic go to OpenAI, which proposes new subtopic(s)
       3  Jev re-checks the existing pages of that broad topic against each new subtopic,
          so older pages on the same subject join it too
     new_pages: [{"url", "title", "meta", "type"}]. Changes m in place and saves it.
@@ -748,7 +749,7 @@ def place_pages(host: str, m: Dict, new_pages: List[Dict], jev, job: Optional["M
     sort_pages(job, host, pages, broads, topics, jev)
     orphans = [i for i, p in enumerate(pages) if not p["s"]]
     report["placed"] = len(pages) - len(orphans)
-    # 2. MiniMax names a subtopic for pages nothing fits
+    # 2. OpenAI names a subtopic for pages nothing fits
     if orphans:
         proposals = _propose_subtopics(job, host, m, [pages[i] for i in orphans])
         for prop in proposals:
@@ -788,7 +789,7 @@ def _propose_subtopics(job, host: str, m: Dict, pages: List[Dict]) -> List[Dict]
     if MOCK:     # offline: one subtopic per page, named after its title (meaningless, free)
         return [{"broad": m["broad"][0], "name": p["title"][:60], "about": f"Pages about {p['title'][:60]}",
                  "not_for": "", "pages": [k]} for k, p in enumerate(pages[:20])]
-    import llm_proposer_minimax as mm
+    import llm_proposer as mm
     lines = ["Existing broad topics and their subtopics:"]
     for bi, b in enumerate(m["broad"]):
         subs = [t["name"] for t in m["topics"] if t["broad"] == bi]
@@ -797,7 +798,7 @@ def _propose_subtopics(job, host: str, m: Dict, pages: List[Dict]) -> List[Dict]
     for k, p in enumerate(pages[:60]):
         lines.append(f"{k}. {p['title']}" + (f" — {p['meta'][:160]}" if p.get("meta") else ""))
     try:
-        data = _stream_minimax(mm, f"Website: {host}\n" + "\n".join(lines), job, system=NEW_SUBTOPIC_SYSTEM,
+        data = _stream_openai(mm, f"Website: {host}\n" + "\n".join(lines), job, system=NEW_SUBTOPIC_SYSTEM,
                                key="new", what="naming a new subtopic")
     except ValueError as exc:          # no answer: the pages stay without a subtopic this time
         job.log(str(exc))

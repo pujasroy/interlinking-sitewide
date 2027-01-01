@@ -23,7 +23,7 @@ WRITES
   tests/<case>/report_newpost.html / .json / _score.csv   (like run_case.py, label "newpost")
   tests/summary_newpost.csv                               one row per (case, page)
 The real map is never changed: the run uses a copy in a temporary folder.
-Costs a normal run per case (Jev + MiniMax), plus a little for placing the pages again.
+Costs a normal run per case (Jev + OpenAI), plus a little for placing the pages again.
 """
 from __future__ import annotations
 

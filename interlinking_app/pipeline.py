@@ -17,9 +17,9 @@ THE STEPS, IN ORDER
                                      subtopic + closely related pages of its broad topic (cluster_linker.py)
   5  link proposals                term links become INJECTION edits directly (anchor = the phrase);
                                   dead links become URL_REPLACE / REMOVE_LINK (no LLM);
-                                  fallback nodes go to MiniMax, which writes the anchor
-                                  (llm_proposer_minimax), then short-anchor rules filter them;
-                                  cluster pages no phrase names go to MiniMax as MUST LINK
+                                  fallback nodes go to OpenAI, which writes the anchor
+                                  (llm_proposer), then short-anchor rules filter them;
+                                  cluster pages no phrase names go to OpenAI as MUST LINK
                                   (it may reword up to 6 words - always reviewed)
   6  validator.validate_all       deterministic accept / reject; real URLs come from WordPress
   7  patcher.apply_all            edits only the tags that changed; the rest stays byte-identical
@@ -50,8 +50,8 @@ from typing import List, Dict, Tuple, Optional, Set
 from urllib.parse import urlparse
 
 from parser import parse_post
-import llm_proposer_minimax as mm_proposer
-from llm_proposer_minimax import propose_edits_for_nodes_batch
+import llm_proposer as mm_proposer
+from llm_proposer import propose_edits_for_nodes_batch
 from link_health import find_broken_links, build_fix_for_broken_link
 from inventory import Inventory, Page
 from jev_linker import select_targets, JevStats, NodeDecision
@@ -59,7 +59,7 @@ import term_linker
 import site_settings
 import site_anchors
 
-# MiniMax anchors longer than this are rejected before validation - real
+# OpenAI anchors longer than this are rejected before validation - real
 # editors link short terms (Zapier's average is ~3 words).
 MAX_ANCHOR_WORDS = int(os.environ.get("MAX_ANCHOR_WORDS", "5"))
 # A reworded link (GENERATED_INJECTION) may replace at most this many words of
@@ -171,7 +171,7 @@ def _protected_links(html: str, site_domain: str):
 
 # operations that add a brand-new <a> (as opposed to editing an existing one)
 _ADDS_A_LINK = {Operation.INJECTION, Operation.GENERATED_INJECTION}
-# cluster pages a MiniMax round didn't link get up to two quick retry rounds (feedback, then the
+# cluster pages an OpenAI round didn't link get up to two quick retry rounds (feedback, then the
 # runner-up paragraph); CLUSTER_RETRY=0 turns them off
 CLUSTER_RETRY = __import__("os").environ.get("CLUSTER_RETRY", "1") == "1"
 # the safety net: a cluster page Jev rates at least this related to the post, that still has no
@@ -277,7 +277,7 @@ def _run_safety_checks(
 
 
 def _trim_rewrite(p, text: str):
-    """MiniMax sometimes sends the WHOLE rewritten sentence (or paragraph) as rewritten_text instead of
+    """OpenAI sometimes sends the WHOLE rewritten sentence (or paragraph) as rewritten_text instead of
     just the replacement for existing_plain_text. Cut it down to the part that actually changed:
     compare it with the paragraph, drop the words both share at the start and the end, and keep the
     anchor inside. Returns the fixed proposal, or the same one when there's nothing to fix."""
@@ -350,7 +350,7 @@ def _proposal_for(e, proposals):
 
 def _resolve_overlaps(accepted, parsed, proposals):
     """New links (INJECTION / GENERATED_INJECTION) in one paragraph whose words overlap: the first
-    one keeps them (word links before MiniMax rewordings, then in order); another one moves to a
+    one keeps them (word links before OpenAI rewordings, then in order); another one moves to a
     later occurrence of its words if there is one, else it's dropped with the reason.
     Returns (kept edits, [(proposal, why)])."""
     text_of = {n.node_id: n.text for n in parsed.nodes}
@@ -463,7 +463,7 @@ def refresh_internal_links(
     nodes_needing_llm: List[Tuple] = []
     must_link = set()
     reserved: Dict[str, List[str]] = {}
-    reword_first = set()          # cluster paragraphs: no phrase names the page, so MiniMax rewords first
+    reword_first = set()          # cluster paragraphs: no phrase names the page, so OpenAI rewords first
     pointer_nodes = set()         # the writer points the reader to a page here: no "is it about it?" check
     keep_links = not getattr(wp, "repair_links", True)   # the web app: editor links are never touched
     for node in parsed.nodes:
@@ -488,7 +488,7 @@ def refresh_internal_links(
                     proposals.append(fix)
             continue
 
-        # STEP 3a': cluster pages placed in this paragraph (cluster_linker.py) - MiniMax must link
+        # STEP 3a': cluster pages placed in this paragraph (cluster_linker.py) - OpenAI must link
         # every one of them, next to any term links here (their words are reserved)
         if d is not None and getattr(d, "cluster_pages", None):
             must_link.add(node.node_id)
@@ -499,8 +499,8 @@ def refresh_internal_links(
             continue
 
         # STEP 3b: fallback - a paragraph no term covered, where Jev is very
-        # sure about a page. MiniMax picks the anchor.
-        # STEP 3c: a cluster page no phrase names (cluster_linker.py) - MiniMax must link it
+        # sure about a page. OpenAI picks the anchor.
+        # STEP 3c: a cluster page no phrase names (cluster_linker.py) - OpenAI must link it
         # in the paragraph Jev picked, rewording at most 6 words if needed (always reviewed)
         if d is None or d.source not in ("fallback", "cluster") or d.target is None:
             continue
@@ -508,12 +508,12 @@ def refresh_internal_links(
             must_link.add(node.node_id)
         if getattr(d, "cue", False):
             pointer_nodes.add(node.node_id)
-        # the page is Jev's pick; MiniMax only writes the words (MINIMAX_PROMPT=full: Jev's top pages)
+        # the page is Jev's pick; OpenAI only writes the words (OPENAI_PROMPT=full: Jev's top pages)
         pages = d.targets if mm_proposer.FULL_PROMPT else [d.target]
         nodes_needing_llm.append((node, [_to_candidate(p) for p in pages]))
 
     run_notes: List[str] = []
-    llm_proposals: List[LinkProposal] = []      # every MiniMax proposal that passed, over all rounds
+    llm_proposals: List[LinkProposal] = []      # every OpenAI proposal that passed, over all rounds
     from jev_linker import JevClient as _JevClient
     text_of = {n.node_id: n.text for n in parsed.nodes}
     node_of = {n.node_id: n for n in parsed.nodes}
@@ -521,8 +521,8 @@ def refresh_internal_links(
     about: Dict[Tuple[str, int], float] = {}     # Jev: does this paragraph really discuss this page?
 
     def about_gate(items):
-        """Before MiniMax is asked: drop every (paragraph, page) Jev says the paragraph doesn't really
-        discuss - forcing those made MiniMax change what sentences say (and Jev then refused them)."""
+        """Before OpenAI is asked: drop every (paragraph, page) Jev says the paragraph doesn't really
+        discuss - forcing those made OpenAI change what sentences say (and Jev then refused them)."""
         if not term_linker.ABOUT_CHECK:
             return items
         ask = [(n, c) for n, cands in items if n.node_id not in pointer_nodes for c in cands
@@ -531,7 +531,7 @@ def refresh_internal_links(
             try:
                 scores = term_linker.judge_about(_JevClient(stats=jev_stats),
                                                  [(n.text, inv.get(c.target_post_id)) for n, c in ask])
-            except Exception:              # no answer: let MiniMax decide, as before
+            except Exception:              # no answer: let OpenAI decide, as before
                 scores = [1.0] * len(ask)
             for (n, c), sc in zip(ask, scores):
                 about[(n.node_id, c.target_post_id)] = sc
@@ -548,15 +548,15 @@ def refresh_internal_links(
                         node_id=n.node_id, operation=Operation.GENERATED_INJECTION, new_anchor_text="",
                         target_post_id=c.target_post_id, reason=""),
                         f"Jev: this paragraph doesn't really discuss the page's subject (score {sc:.2f}, needs "
-                        f"{term_linker.ABOUT_KEEP:.2f}) - MiniMax wasn't asked to force it in."))
+                        f"{term_linker.ABOUT_KEEP:.2f}) - OpenAI wasn't asked to force it in."))
             if keep:
                 out.append((n, keep))
         return out
 
     gated_out: Set[Tuple[str, int]] = set()
 
-    def run_minimax(items, must, reword, words, feedback, quick, extra_reserved):
-        """One MiniMax round: the call, then every check (MiniMax only adds links, punctuation, the
+    def run_openai(items, must, reword, words, feedback, quick, extra_reserved):
+        """One OpenAI round: the call, then every check (OpenAI only adds links, punctuation, the
         anchor rules, Jev's rewording check). Returns (proposals that passed, paragraphs with no answer)."""
         kw = {"must_link": must} if must else {}
         res_words = {nid: list(reserved.get(nid, [])) + list(extra_reserved.get(nid, []))
@@ -580,15 +580,17 @@ def refresh_internal_links(
         try:
             got = propose_edits_for_nodes_batch(items, all_nodes_in_order=parsed.nodes, **kw)
             failed = list(getattr(got, "failed", None) or [])
-        except Exception as exc:       # MiniMax down / odd answer: keep everything that doesn't need it
-            run_notes.append(f"MiniMax failed ({type(exc).__name__}: {str(exc)[:200]}) - the {len(items)} "
-                             "paragraph(s) it was asked about got no MiniMax links; phrase links are unaffected.")
+        except mm_proposer.AccountError:       # wrong key, no credit: every other page would fail too
+            raise
+        except Exception as exc:       # OpenAI down / odd answer: keep everything that doesn't need it
+            run_notes.append(f"OpenAI failed ({type(exc).__name__}: {str(exc)[:200]}) - the {len(items)} "
+                             "paragraph(s) it was asked about got no OpenAI links; phrase links are unaffected.")
             return [], [n.node_id for n, _ in items]
         got = [_trim_rewrite(p, text_of.get(p.node_id, "")) if p.operation == Operation.GENERATED_INJECTION else p
                for p in got]
-        # MiniMax only adds links (the slim prompt): anything else it sends back is refused here
+        # OpenAI only adds links (the slim prompt): anything else it sends back is refused here
         if not mm_proposer.FULL_PROMPT:
-            pre_rejected.extend((p, f"MiniMax may only add a link ({p.operation.value} refused).")
+            pre_rejected.extend((p, f"OpenAI may only add a link ({p.operation.value} refused).")
                                 for p in got if p.operation not in _ADDS_A_LINK)
             got = [p for p in got if p.operation in _ADDS_A_LINK]
         # anchors with a comma: Jev decides whether the phrase is one name in that paragraph
@@ -650,7 +652,7 @@ def refresh_internal_links(
 
     failed_all: List[str] = []
     if nodes_needing_llm:
-        passed, failed = run_minimax(nodes_needing_llm, must_link, reword_first, words, {}, False, {})
+        passed, failed = run_openai(nodes_needing_llm, must_link, reword_first, words, {}, False, {})
         llm_proposals += passed
         failed_all += failed
 
@@ -680,7 +682,7 @@ def refresh_internal_links(
                 by_node.setdefault(nid, []).append(page)
                 fb.setdefault(nid, {})[pid] = why_failed(nid, pid)
             items = [(node_of[nid], [_to_candidate(p) for p in pages]) for nid, pages in by_node.items()]
-            passed, failed = run_minimax(items, set(by_node), set(by_node), words, fb, True,
+            passed, failed = run_openai(items, set(by_node), set(by_node), words, fb, True,
                                          {nid: anchors_in(nid) for nid in by_node})
             llm_proposals += passed
             failed_all += failed
@@ -700,13 +702,13 @@ def refresh_internal_links(
             if items:
                 res_extra = {nid: anchors_in(nid) + [t.anchor for t in getattr(decisions.get(nid), "term_links", [])]
                              for nid in by_node}
-                passed, failed = run_minimax(items, set(by_node), set(by_node), w3, {}, True, res_extra)
+                passed, failed = run_openai(items, set(by_node), set(by_node), w3, {}, True, res_extra)
                 llm_proposals += passed
                 failed_all += failed
-        jev_stats.minimax_failed = sorted(set(failed_all) - {p.node_id for p in llm_proposals})
-        if jev_stats.minimax_failed:
-            run_notes.append(f"MiniMax didn't answer for {len(jev_stats.minimax_failed)} paragraph(s) "
-                             f"({', '.join(jev_stats.minimax_failed[:6])}) - their links were skipped.")
+        jev_stats.openai_failed = sorted(set(failed_all) - {p.node_id for p in llm_proposals})
+        if jev_stats.openai_failed:
+            run_notes.append(f"OpenAI didn't answer for {len(jev_stats.openai_failed)} paragraph(s) "
+                             f"({', '.join(jev_stats.openai_failed[:6])}) - their links were skipped.")
         proposals.extend(llm_proposals)
 
     # STEP 3.8: editor links Jev found a clearly better page for (jev_linker.review_editor_links):
@@ -723,10 +725,10 @@ def refresh_internal_links(
         swap_ids.add(id(p))
         swapped_links[(sw["href"].strip(), " ".join(sw["anchor"].split()))] += 1
 
-    # STEP 3.9: MiniMax's verbatim anchors - Jev picks how many words they cover, the same check
-    # the phrase links got (term_linker.refine_anchors). A reworded anchor is MiniMax's own wording.
-    from_minimax = {id(p) for p in llm_proposals}
-    mm = [p for p in proposals if p.operation == Operation.INJECTION and id(p) in from_minimax
+    # STEP 3.9: OpenAI's verbatim anchors - Jev picks how many words they cover, the same check
+    # the phrase links got (term_linker.refine_anchors). A reworded anchor is OpenAI's own wording.
+    from_openai = {id(p) for p in llm_proposals}
+    mm = [p for p in proposals if p.operation == Operation.INJECTION and id(p) in from_openai
           and inv.get(p.target_post_id) is not None]
     if mm and term_linker.ANCHOR_CHECK:
         try:
@@ -753,11 +755,11 @@ def refresh_internal_links(
             for p, (start, anchor) in zip(keep, picks):
                 span = (start, start + len(anchor))
                 if any(span[0] < b and a < span[1] for a, b in placed.get(p.node_id, [])):
-                    span = where(node_of[p.node_id], p.new_anchor_text)    # would overlap: keep MiniMax's words
+                    span = where(node_of[p.node_id], p.new_anchor_text)    # would overlap: keep OpenAI's words
                 else:
                     p.new_anchor_text = anchor
                 placed.setdefault(p.node_id, []).append(span)
-        except Exception as exc:          # no answer: MiniMax's anchors stay as written
+        except Exception as exc:          # no answer: OpenAI's anchors stay as written
             run_notes.append(f"Anchor span check skipped ({type(exc).__name__}).")
 
     # STEP 4: validate every proposal deterministically. validate_all now

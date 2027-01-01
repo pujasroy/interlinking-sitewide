@@ -2,7 +2,7 @@
 _paths.py - lets the interlinking app's files find the shared code.
 ====================================================================
 Every file here starts with `import _paths`. It puts these folders on Python's import path:
-  ../core      code both apps share (Jev client, site reading, parser, MiniMax client, ...)
+  ../core      code both apps share (Jev client, site reading, parser, OpenAI client, ...)
   ../map_app   the map logic (topic_maps.py) - this app shows the map too
   this folder
 so `import page_types` or `import topic_maps` works from anywhere you run a script.

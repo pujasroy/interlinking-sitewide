@@ -101,12 +101,12 @@ class JevStats:
     anchor_spans: tuple = (0, 0)        # anchors Jev checked for how many words they cover, and how many changed
     editor_links: tuple = (0, 0)        # editor links Jev reviewed, and how many it repointed to a better page
     editor_swaps: list = field(default_factory=list)
-    minimax_failed: list = field(default_factory=list)
-    cluster_backups: dict = field(default_factory=dict)   # page id -> (runner-up paragraph, its words)  # paragraphs MiniMax gave no answer for
-    rewordings: tuple = (0, 0)          # MiniMax rewordings Jev checked, and how many it kept   # [{node_id, anchor, href, old, new, old_fit, new_fit}]
+    openai_failed: list = field(default_factory=list)
+    cluster_backups: dict = field(default_factory=dict)   # page id -> (runner-up paragraph, its words)  # paragraphs OpenAI gave no answer for
+    rewordings: tuple = (0, 0)          # OpenAI rewordings Jev checked, and how many it kept   # [{node_id, anchor, href, old, new, old_fit, new_fit}]
     comma_anchors: tuple = (0, 0)       # anchors with a comma Jev checked, and how many it accepted as one name
-    cue_fallback: int = 0               # pointer-phrase paragraphs ("check out our guide on...") sent to MiniMax
-    cluster_links: int = 0              # cluster pages linked this run (by phrase + via MiniMax)
+    cue_fallback: int = 0               # pointer-phrase paragraphs ("check out our guide on...") sent to OpenAI
+    cluster_links: int = 0              # cluster pages linked this run (by phrase + via OpenAI)
     cluster_targets: List[Dict] = field(default_factory=list)   # per cluster page: url, kind, fit, status
     cluster_rated: List[Dict] = field(default_factory=list)     # every cluster page: url, title, fit, kind, why
     cluster_role: str = ""                                       # "hub" / "spoke" (the post itself)
@@ -151,7 +151,7 @@ class JevStats:
             out.append(f"topics: {self.topic_note}; {self.topic_moved} first mentions moved to the topic's introduction")
         if self.title_links_found or self.cue_fallback:
             out.append(f"writer pointers: {self.title_links_found} exact page titles found, "
-                       f"{self.cue_fallback} 'check out our guide on...' paragraphs sent to MiniMax")
+                       f"{self.cue_fallback} 'check out our guide on...' paragraphs sent to OpenAI")
         if self.comma_anchors[0]:
             out.append(f"punctuated anchors: {self.comma_anchors[0]} checked by Jev, {self.comma_anchors[1]} read as one name")
         if self.cluster_note:

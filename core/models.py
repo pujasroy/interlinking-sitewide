@@ -9,7 +9,7 @@ WHERE IT SITS
 THE SHAPES, IN PIPELINE ORDER
   LinkableNode / ExistingLink   parser.py output: one editable piece of text and its links
   Candidate                     a page a node may link to (id, title, url, excerpt)
-  LinkProposal                  what a proposer (term linker, link_health or MiniMax) wants
+  LinkProposal                  what a proposer (term linker, link_health or OpenAI) wants
                                 to do. It names a target_post_id, never a URL - the URL is
                                 looked up later, so a model can't invent one.
   ValidatedEdit                 validator.py output, the only thing patcher.py applies
@@ -20,7 +20,7 @@ THE SHAPES, IN PIPELINE ORDER
                                   URL_STRING_REPLACE   both change
                                   REMOVE_LINK          dead link, no replacement: keep the text
                                   GENERATED_INJECTION / GENERATED_REPLACE
-                                                       MiniMax reworded a short phrase;
+                                                       OpenAI reworded a short phrase;
                                                        always needs human review
 """
 
@@ -128,7 +128,7 @@ class Candidate(BaseModel):
 
 class LinkProposal(BaseModel):
     """
-    THE STRUCTURED SCHEMA every proposer fills in (term linker, link_health, MiniMax).
+    THE STRUCTURED SCHEMA every proposer fills in (term linker, link_health, OpenAI).
 
     This is the single most important object in the whole system. Notice what
     is deliberately absent: no "html" field, no "href" field, no free-text

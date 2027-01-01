@@ -1,12 +1,12 @@
 """
-llm_proposer_minimax.py - MiniMax writes the anchor text for fallback links.
+llm_proposer.py - OpenAI writes the anchor text for fallback links.
 ==============================================================================
 
 WHERE IT SITS
     pipeline.py -> jev_linker.select_targets() picks WHICH page each paragraph links
     to. For word links (term_linker) the anchor is the matching phrase itself, so no
     language model is needed. For fallback links (a paragraph Jev is sure about but
-    whose text names the page only loosely) MiniMax writes the anchor: it is given the
+    whose text names the page only loosely) OpenAI writes the anchor: it is given the
     paragraph and the one page Jev chose, and proposes an edit.
 
 WHAT IT RETURNS
@@ -21,18 +21,17 @@ HOW A CALL WORKS
        A repeat question costs nothing.
     2. The rest are packed into as few requests as fit MAX_PROMPT_TOKENS (one request
        sees many paragraphs, so it can avoid giving one page to two of them).
-    3. MiniMax's answer is parsed defensively: its <think>...</think> reasoning is
-       stripped, the JSON object is cut out of any surrounding text, and every entry
+    3. The answer is parsed defensively: the JSON object is cut out of any surrounding
+       text (and any <think>...</think> reasoning dropped), and every entry
        is validated against the LinkProposal schema.
-    4. Rate limits and server errors are retried with back-off; other errors are raised.
+    4. Rate limits and server errors are retried with back-off. A problem with the account (wrong
+       key, no credit, no access to the model) raises AccountError, which stops the whole run.
 
-MiniMax's API is OpenAI-compatible, so this uses the `openai` package with MiniMax's
-base URL. Needs MINIMAX_API_KEY. topic_maps.py also uses this module's client to name
-a site's topics.
+Needs OPENAI_API_KEY. topic_maps.py also uses this module's client to name a site's topics.
 
-Settings: MINIMAX_MODEL (MiniMax-M3; M2.7 was retired by MiniMax in Oct 2026), MINIMAX_MAX_PROMPT_TOKENS_PER_REQUEST (20,000),
-MINIMAX_MAX_OUTPUT_TOKENS (16,000 - MiniMax is a reasoning model, so the output budget
-must cover its thinking as well as the answer).
+Settings: OPENAI_MODEL (gpt-6-luna), OPENAI_REASONING (medium: none, low, medium, high),
+OPENAI_MAX_PROMPT_TOKENS_PER_REQUEST (20,000), OPENAI_MAX_OUTPUT_TOKENS (16,000 - it covers the
+model's thinking as well as the answer).
 """
 from __future__ import annotations
 
@@ -50,19 +49,18 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI, 
 
 from models import Candidate, LinkableNode, LinkProposal
 
-MINIMAX_BASE_URL = "https://api.minimax.io/v1"
-MINIMAX_MODEL = os.environ.get("MINIMAX_MODEL", "MiniMax-M3")
-_MAX_PROMPT_TOKENS_PER_REQUEST = int(os.environ.get("MINIMAX_MAX_PROMPT_TOKENS_PER_REQUEST", "20000"))
-_MAX_OUTPUT_TOKENS = int(os.environ.get("MINIMAX_MAX_OUTPUT_TOKENS", "16000"))
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6-luna")
+REASONING = os.environ.get("OPENAI_REASONING", "medium")
+_MAX_PROMPT_TOKENS_PER_REQUEST = int(os.environ.get("OPENAI_MAX_PROMPT_TOKENS_PER_REQUEST", "20000"))
+_MAX_OUTPUT_TOKENS = int(os.environ.get("OPENAI_MAX_OUTPUT_TOKENS", "16000"))
 _MAX_ATTEMPTS = 5                 # connection / server errors
-# M3 thinks before it answers: a request with several paragraphs can take minutes. One clear
-# timeout here; the SDK's own silent retries are off, so the log shows every wait.
-_TIMEOUT_SECONDS = float(os.environ.get("MINIMAX_TIMEOUT", "300"))
-# ...and a cap on one answer's TOTAL time: M3 keeps streaming its thinking, so a very long think
-# never trips the timeout above. Past this, the answer is abandoned and asked again with less
-# thinking (one paragraph rarely needs more than a minute).
-_DEADLINE_SECONDS = float(os.environ.get("MINIMAX_DEADLINE", "120"))
-_RETRY_DEADLINE_SECONDS = float(os.environ.get("MINIMAX_RETRY_DEADLINE", "60"))   # retry rounds: shorter, less thinking
+# The model thinks before it answers. One clear timeout here; the SDK's own silent retries are off,
+# so the log shows every wait.
+_TIMEOUT_SECONDS = float(os.environ.get("OPENAI_TIMEOUT", "300"))
+# ...and a cap on one anchor answer's TOTAL time, thinking included. Past this, the answer is abandoned
+# and asked again with less thinking (one paragraph rarely needs more than a minute).
+_DEADLINE_SECONDS = float(os.environ.get("OPENAI_DEADLINE", "120"))
+_RETRY_DEADLINE_SECONDS = float(os.environ.get("OPENAI_RETRY_DEADLINE", "60"))   # retry rounds: shorter, less thinking
 _BASE_BACKOFF_SECONDS = 3
 _MAX_RATE_LIMIT_ATTEMPTS = 3
 _RATE_LIMIT_RETRY_SECONDS = 20
@@ -70,12 +68,12 @@ CACHE_PATH = data_dir.path("llm_proposal_cache.json")
 # Bump when the prompt changes, so answers to an older prompt aren't reused from the cache.
 _PROMPT_VERSION = "v9-replacement-only"
 # one paragraph per request, this many at once: each answer comes back in about the time of one
-# paragraph, and a failure only costs that paragraph (MINIMAX_PARAGRAPHS_PER_REQUEST > 1 = batches)
-_PER_REQUEST = int(os.environ.get("MINIMAX_PARAGRAPHS_PER_REQUEST", "1"))
-_PARALLEL = max(1, int(os.environ.get("MINIMAX_PARALLEL", "4")))
+# paragraph, and a failure only costs that paragraph (OPENAI_PARAGRAPHS_PER_REQUEST > 1 = batches)
+_PER_REQUEST = int(os.environ.get("OPENAI_PARAGRAPHS_PER_REQUEST", "1"))
+_PARALLEL = max(1, int(os.environ.get("OPENAI_PARALLEL", "4")))
 # "full" = the old prompt with all six operations (editing existing links too). The default asks
-# only for what the engine uses MiniMax for: the words a new link sits on.
-FULL_PROMPT = os.environ.get("MINIMAX_PROMPT", "slim") == "full"
+# only for what the engine uses OpenAI for: the words a new link sits on.
+FULL_PROMPT = os.environ.get("OPENAI_PROMPT", "slim") == "full"
 
 
 # ==========================================================================
@@ -247,7 +245,7 @@ ANCHOR STYLE (strict - these override anything above):
 """
 FULL_SYSTEM_PROMPT = BATCH_SYSTEM_PROMPT + SCHEMA_INSTRUCTIONS + ANCHOR_STYLE_RULES
 
-# What MiniMax is for now: the page is already chosen (Jev); MiniMax only picks or rewords the words
+# What OpenAI is for now: the page is already chosen (Jev); OpenAI only picks or rewords the words
 # the link sits on. Two operations, short instructions - less to think about, nothing to contradict.
 LINK_SYSTEM_PROMPT = """You place internal links in a blog post. You get a paragraph (sometimes a few, each
 under a "--- NODE <id> ---" header) and, for each, the site page(s) a separate check suggested for it.
@@ -292,7 +290,7 @@ SYSTEM_PROMPT = FULL_SYSTEM_PROMPT if FULL_PROMPT else LINK_SYSTEM_PROMPT + LINK
 _CONTEXT_CHARS = 400   # surrounding-paragraph text per neighbour, so context doesn't balloon the prompt
 
 
-# One instruction per paragraph, never two that pull different ways (MiniMax called the old pair
+# One instruction per paragraph, never two that pull different ways (OpenAI called the old pair
 # "weird" and went round in circles): what to link, how, and the only reason to leave one out.
 MUST_LINK_NOTE = ("THE WRITER POINTS HERE to target_post_id={pid} (\"check out our guide on X\", \"the full "
                   "walkthrough: X\" - then link X): link the 1-5 words that name what the page covers; if none "
@@ -329,7 +327,7 @@ def build_batch_user_prompt(nodes_and_candidates: List[Tuple[LinkableNode, List[
     candidate list, the list is printed once at the top instead of under every node.
     Nodes in must_link (cluster links, cluster_linker.py) get a MUST LINK line - naming every
     candidate when there are several. reserved {node_id: [anchors]}: phrases already being
-    linked in that paragraph this run (term links), which MiniMax must leave alone.
+    linked in that paragraph this run (term links), which OpenAI must leave alone.
     """
     must_link = must_link or set()
     reserved = reserved or {}
@@ -413,7 +411,7 @@ _cache: Optional[Dict[str, List[dict]]] = None
 
 def _cache_key(node: LinkableNode, candidates: List[Candidate], must: bool = False,
                reserved: Optional[List[str]] = None, mode: str = "") -> str:
-    payload = json.dumps({"model": f"{MINIMAX_MODEL}|{_PROMPT_VERSION}" + ("|must-link" if must else "") + mode,
+    payload = json.dumps({"model": f"{OPENAI_MODEL}|{_PROMPT_VERSION}" + ("|must-link" if must else "") + mode,
                           "reserved": sorted(reserved or []),
                           "node_text": node.text,
                           "existing_links": [(l.anchor_text, l.href) for l in node.existing_links],
@@ -451,34 +449,72 @@ def _cache_put(key: str, proposals: List[LinkProposal]) -> None:
 
 
 # ==========================================================================
-# Calling MiniMax
+# Calling OpenAI
 # ==========================================================================
 _client: Optional[OpenAI] = None
+_takes_reasoning = True           # False once the chosen model (gpt-4.1-mini, ...) refuses the setting
+
+
+class AccountError(RuntimeError):
+    """The key, the credit or the model: every other request would fail too, so the run must stop."""
+
+
+def account_error(exc: Exception) -> Optional[AccountError]:
+    """The AccountError to raise for this API error, or None if it's worth trying again."""
+    status, code = getattr(exc, "status_code", None), getattr(exc, "code", None)
+    if status == 401:
+        return AccountError("OpenAI didn't accept the key. Check OPENAI_API_KEY.")
+    if code in ("insufficient_quota", "billing_hard_limit_reached"):
+        return AccountError("The OpenAI account has no credit left, or reached its spending limit. "
+                            "Check Billing on platform.openai.com.")
+    if status == 403 or code == "model_not_found":
+        return AccountError(f"This OpenAI key can't use {OPENAI_MODEL}. Allow the model for the key's project, "
+                            "or set OPENAI_MODEL to another one.")
+    return None
+
+
+def refused_reasoning(exc: Exception) -> bool:
+    """True if the model doesn't take the reasoning setting: it's left out from now on."""
+    global _takes_reasoning
+    if _takes_reasoning and getattr(exc, "status_code", None) == 400 and "reasoning" in str(exc).lower():
+        print(f"  [openai] {OPENAI_MODEL} doesn't take a reasoning setting - asking without it")
+        _takes_reasoning = False
+        return True
+    return False
+
+
+def request_settings(system_prompt: str, user_prompt: str, quick: bool = False,
+                     max_tokens: int = _MAX_OUTPUT_TOKENS) -> dict:
+    """The arguments every request shares. quick: less thinking. (No temperature: reasoning models refuse it.)"""
+    kwargs = dict(model=OPENAI_MODEL, max_completion_tokens=max_tokens, stream=True,
+                  messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}])
+    if _takes_reasoning:
+        kwargs["reasoning_effort"] = "low" if quick and REASONING != "none" else REASONING
+    return kwargs
 
 
 def _get_client() -> OpenAI:
     global _client
     if _client is None:
-        api_key = os.environ.get("MINIMAX_API_KEY")
+        api_key = os.environ.get("OPENAI_API_KEY")
         if not api_key:
-            raise RuntimeError("MINIMAX_API_KEY is not set (put it in .env or the environment).")
-        _client = OpenAI(api_key=api_key, base_url=MINIMAX_BASE_URL, timeout=_TIMEOUT_SECONDS, max_retries=0)
+            raise AccountError("OPENAI_API_KEY is not set (put it in .env or the environment).")
+        _client = OpenAI(api_key=api_key, timeout=_TIMEOUT_SECONDS, max_retries=0)
     return _client
 
 
 class _TooLong(Exception):
-    """One answer ran past MINIMAX_DEADLINE."""
+    """One answer ran past OPENAI_DEADLINE."""
 
 
 def _call_with_retry(user_prompt: str, system_prompt: str, label: str = "", quick: bool = False,
                      deadline: Optional[float] = None):
     """
-    One chat completion, STREAMED: M3 thinks before it answers, and a streamed answer keeps the
-    connection busy the whole time instead of sitting silent until a timeout. Returns an object
-    shaped like a normal response (.choices[0].message.content / .reasoning_content,
-    .choices[0].finish_reason). Rate limit (429): wait (Retry-After) and retry. Connection, 5xx
-    or a stall: back off and retry (after a stall, with less thinking). Other 4xx: raise.
-    Asks for JSON mode first and drops it once if MiniMax rejects the parameter (400).
+    One chat completion, streamed. Returns an object shaped like a normal response
+    (.choices[0].message.content / .reasoning_content, .choices[0].finish_reason). Rate limit (429):
+    wait (Retry-After) and retry. Connection, 5xx or no answer in time: back off and retry (after a
+    long wait, with less thinking). Wrong key, no credit: AccountError. Other 4xx: raise.
+    Asks for JSON mode first and drops it once if the model rejects the parameter (400).
     """
     from types import SimpleNamespace as NS
     client = _get_client()
@@ -487,13 +523,10 @@ def _call_with_retry(user_prompt: str, system_prompt: str, label: str = "", quic
     while True:
         t0 = time.time()
         try:
-            kwargs = dict(model=MINIMAX_MODEL, temperature=0.1, max_tokens=_MAX_OUTPUT_TOKENS, stream=True,
-                          messages=[{"role": "system", "content": system_prompt},
-                                    {"role": "user", "content": user_prompt}])
+            # nothing is sent while the model thinks, so the wait for the first words has the same limit
+            kwargs = dict(request_settings(system_prompt, user_prompt, quick), timeout=limit)
             if json_mode:
                 kwargs["response_format"] = {"type": "json_object"}
-            if quick:                      # after a stall: think less, answer sooner
-                kwargs["extra_body"] = {"reasoning_effort": "low"}
             out, thought, finish = [], [], None
             stream = client.chat.completions.create(**kwargs)
             for chunk in stream:
@@ -520,17 +553,19 @@ def _call_with_retry(user_prompt: str, system_prompt: str, label: str = "", quic
             server_errors += 1
             if server_errors >= _MAX_ATTEMPTS or quick:      # already the quick try: no third chance
                 raise RuntimeError(f"no answer within {limit:.0f}s ({e})")
-            print(f"  [minimax] {label or 'request'}: over {limit:.0f}s ({e}) - asking again with "
+            print(f"  [openai] {label or 'request'}: over {limit:.0f}s ({e}) - asking again with "
                   f"less thinking (retry {server_errors}/{_MAX_ATTEMPTS})")
             quick = True
         except APITimeoutError:
             server_errors += 1
-            if server_errors >= _MAX_ATTEMPTS:
+            if server_errors >= _MAX_ATTEMPTS or quick:      # already the quick try: no third chance
                 raise
-            print(f"  [minimax] nothing received for {time.time() - t0:.0f}s (stalled) - asking again with "
+            print(f"  [openai] nothing received for {time.time() - t0:.0f}s (stalled) - asking again with "
                   f"less thinking (retry {server_errors}/{_MAX_ATTEMPTS})")
             quick = True
         except RateLimitError as e:
+            if account_error(e):           # "no credit" also arrives as a 429, and waiting won't help
+                raise account_error(e) from e
             rate_limits += 1
             if rate_limits >= _MAX_RATE_LIMIT_ATTEMPTS:
                 raise
@@ -538,17 +573,17 @@ def _call_with_retry(user_prompt: str, system_prompt: str, label: str = "", quic
                 wait = float(e.response.headers.get("retry-after") or _RATE_LIMIT_RETRY_SECONDS)
             except Exception:
                 wait = _RATE_LIMIT_RETRY_SECONDS
-            print(f"  [minimax] rate limited - waiting {wait:.0f}s (retry {rate_limits}/{_MAX_RATE_LIMIT_ATTEMPTS})")
+            print(f"  [openai] rate limited - waiting {wait:.0f}s (retry {rate_limits}/{_MAX_RATE_LIMIT_ATTEMPTS})")
             time.sleep(wait)
         except (APIConnectionError, APIStatusError) as e:
             status = getattr(e, "status_code", None)
             if status is not None and status < 500:
-                if quick and status == 400 and "reasoning" in str(e).lower():
-                    print("  [minimax] reasoning_effort not accepted - retrying without it")
-                    quick = False
+                if account_error(e):
+                    raise account_error(e) from e
+                if refused_reasoning(e):
                     continue
                 if json_mode and status == 400:
-                    print("  [minimax] JSON mode rejected (400) - retrying once without it")
+                    print("  [openai] JSON mode rejected (400) - retrying once without it")
                     json_mode = False
                     continue
                 raise
@@ -556,13 +591,13 @@ def _call_with_retry(user_prompt: str, system_prompt: str, label: str = "", quic
             if server_errors >= _MAX_ATTEMPTS:
                 raise
             wait = _BASE_BACKOFF_SECONDS * 2 ** (server_errors - 1)
-            print(f"  [minimax] {'server error ' + str(status) if status else 'connection error'} - "
+            print(f"  [openai] {'server error ' + str(status) if status else 'connection error'} - "
                   f"waiting {wait:.0f}s (retry {server_errors}/{_MAX_ATTEMPTS})")
             time.sleep(wait + random.uniform(0, 1))
 
 
 def _extract_json_object(text: str) -> str:
-    """The JSON answer inside MiniMax's reply: drop <think>...</think> reasoning, then
+    """The JSON answer inside OpenAI's reply: drop <think>...</think> reasoning, then
     take the first '{' to the last '}' (it sometimes adds code fences or a sentence)."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     start, end = text.find("{"), text.rfind("}")
@@ -600,7 +635,7 @@ def _split_into_batches(items: List[Tuple[LinkableNode, List[Candidate]]],
     return batches + ([current] if current else [])
 
 
-def _call_minimax_for_batch(batch, all_nodes_in_order, must_link=None, reserved=None, reword_first=None,
+def _call_openai_for_batch(batch, all_nodes_in_order, must_link=None, reserved=None, reword_first=None,
                             keep_links=False, words=None, feedback=None, quick=False):
     user_prompt = build_batch_user_prompt(batch, all_nodes_in_order=all_nodes_in_order, must_link=must_link,
                                           reserved=reserved, reword_first=reword_first, keep_links=keep_links,
@@ -625,8 +660,8 @@ def _call_minimax_for_batch(batch, all_nodes_in_order, must_link=None, reserved=
         problem = (f"no JSON in the answer (finish_reason={finish!r}, {len(raw):,} characters; "
                    f"it began: {raw.strip()[:160]!r})")
         if attempt == 1:
-            print(f"  [minimax] {label}: {problem} - asking again with less thinking")
-    raise RuntimeError(f"MiniMax's answer for {len(batch)} paragraph(s) wasn't JSON, twice: {problem}")
+            print(f"  [openai] {label}: {problem} - asking again with less thinking")
+    raise RuntimeError(f"OpenAI's answer for {len(batch)} paragraph(s) wasn't JSON, twice: {problem}")
 
 
 class ProposalList(list):
@@ -643,13 +678,13 @@ def propose_edits_for_nodes_batch(nodes_and_candidates: List[Tuple[LinkableNode,
                                   feedback: Optional[Dict[str, Dict[int, str]]] = None, quick: bool = False):
     """
     Proposals for every (paragraph, candidate pages) pair: cached answers first, the
-    rest in as few MiniMax requests as fit. With return_debug, also returns the
+    rest in as few OpenAI requests as fit. With return_debug, also returns the
     prompts and raw answers (joined with ---BATCH---). must_link: node ids that are cluster
-    links - MiniMax is told to link there (rewording up to 6 words if no words fit).
+    links - OpenAI is told to link there (rewording up to 6 words if no words fit).
     reserved: {node_id: [anchors]} already being linked in that paragraph this run.
-    reword_first: node ids where no phrase names the page - rewording is MiniMax's first choice.
+    reword_first: node ids where no phrase names the page - rewording is OpenAI's first choice.
     keep_links: the post's existing links are the editor's and must not be touched.
-    words: {node_id: {page id: words}} Jev picked for that page there - MiniMax rewords exactly those.
+    words: {node_id: {page id: words}} Jev picked for that page there - OpenAI rewords exactly those.
     feedback: {node_id: {page id: why}} - a retry round: why the last try for that page didn't work.
     quick: a retry round - less thinking, a shorter time limit.
     """
@@ -674,7 +709,7 @@ def propose_edits_for_nodes_batch(nodes_and_candidates: List[Tuple[LinkableNode,
         else:
             proposals.extend(cached)
     if items and len(to_ask) < len(items):
-        print(f"{len(items) - len(to_ask)} paragraph(s) answered from the MiniMax cache (free).")
+        print(f"{len(items) - len(to_ask)} paragraph(s) answered from the OpenAI cache (free).")
     prompts, raws = [], []
     if _PER_REQUEST <= 1:
         batches = [[item] for item in to_ask]
@@ -682,24 +717,27 @@ def propose_edits_for_nodes_batch(nodes_and_candidates: List[Tuple[LinkableNode,
         batches = _split_into_batches(to_ask, all_nodes_in_order, must_link, reserved, reword_first,
                                       keep_links, words, feedback) if to_ask else []
     if batches:
-        print(f"Calling MiniMax ({MINIMAX_MODEL}) for {len(to_ask)} paragraph(s): {len(batches)} request(s), "
+        print(f"Calling OpenAI ({OPENAI_MODEL}) for {len(to_ask)} paragraph(s): {len(batches)} request(s), "
               f"{min(_PARALLEL, len(batches))} at a time...")
 
     def run(batch):
         t0 = time.time()
         try:
-            got, prompt, raw = _call_minimax_for_batch(batch, all_nodes_in_order, must_link, reserved,
+            got, prompt, raw = _call_openai_for_batch(batch, all_nodes_in_order, must_link, reserved,
                                                        reword_first, keep_links, words, feedback, quick)
-            print(f"  [minimax] {', '.join(n.node_id for n, _ in batch)}: {len(got)} edit(s) in {time.time() - t0:.0f}s")
+            print(f"  [openai] {', '.join(n.node_id for n, _ in batch)}: {len(got)} edit(s) in {time.time() - t0:.0f}s")
             return batch, (got, prompt, raw), None
         except Exception as exc:          # this paragraph only: the others still come back
-            print(f"  [minimax] {', '.join(n.node_id for n, _ in batch)}: failed after {time.time() - t0:.0f}s "
+            print(f"  [openai] {', '.join(n.node_id for n, _ in batch)}: failed after {time.time() - t0:.0f}s "
                   f"({type(exc).__name__}: {str(exc)[:160]})")
             return batch, None, exc
 
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=_PARALLEL) as ex:
         results = list(ex.map(run, batches))
+    for _, _, exc in results:
+        if isinstance(exc, AccountError):
+            raise exc
     failed: List[str] = []
     for batch, ok, exc in results:
         if ok is None:
@@ -715,7 +753,7 @@ def propose_edits_for_nodes_batch(nodes_and_candidates: List[Tuple[LinkableNode,
     if results and all(ok is None for _, ok, _ in results):
         raise results[0][2]               # nothing came back at all: the caller says so
     proposals = ProposalList(proposals)
-    proposals.failed = failed             # paragraphs MiniMax couldn't answer (the run notes them)
+    proposals.failed = failed             # paragraphs OpenAI couldn't answer (the run notes them)
     if return_debug:
         return proposals, ("\n\n---BATCH---\n\n".join(prompts) or None), ("\n\n---BATCH---\n\n".join(raws) or None)
     return proposals

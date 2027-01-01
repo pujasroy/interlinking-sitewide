@@ -210,9 +210,9 @@ def score(path: str, verbose: bool = True, case_dir: Optional[str] = None) -> Di
                 elif gp not in {norm(u) for u in d["finalist_urls"] if u}:
                     why = "fallback - lost in Stage 2"
                 elif (gn, gp) in rejected:
-                    why = f"fallback - validator rejected MiniMax's edit: {rejected[(gn, gp)][:60]}"
+                    why = f"fallback - validator rejected OpenAI's edit: {rejected[(gn, gp)][:60]}"
                 else:
-                    why = "fallback - another page chosen, or MiniMax made no edit"
+                    why = "fallback - another page chosen, or OpenAI made no edit"
             else:
                 why = "no term match - anchor isn't a known term for that page"
             reasons[(gn, gp)] = why

@@ -1,25 +1,28 @@
 """
-test_minimax_calls.py - how MiniMax is called: streamed, one paragraph per request in parallel (a
+test_openai_calls.py - how OpenAI is called: streamed, one paragraph per request in parallel (a
 failure costs only that paragraph), a short two-operation prompt, and Jev checking every rewording.
-    python3 -m unittest test_minimax_calls
+    python3 -m unittest test_openai_calls
 """
 import json
 import os
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace as NS
 
 os.environ["ENGINE_DATA"] = tempfile.mkdtemp()
 os.environ["JEV_MOCK"] = "1"
 os.environ.setdefault("LINK_DENSITY", "10")
-os.environ.setdefault("MINIMAX_API_KEY", "test")
+os.environ.setdefault("OPENAI_API_KEY", "test")
+from openai import OpenAI  # noqa: E402
 import _paths  # noqa: E402,F401
-import llm_proposer_minimax as mm  # noqa: E402
+import llm_proposer as mm  # noqa: E402
 REAL = mm.propose_edits_for_nodes_batch     # test_jev_pipeline swaps in a stub when it's imported
 import pipeline  # noqa: E402
 import term_linker as tl  # noqa: E402
 
-tl.ABOUT_CHECK = False   # these tests drive MiniMax directly; the "is it about it?" gate has its own test
+tl.ABOUT_CHECK = False   # these tests drive OpenAI directly; the "is it about it?" gate has its own test
 import test_jev_pipeline as T  # noqa: E402
 from inventory import Inventory  # noqa: E402
 from jev_client import JevStats  # noqa: E402
@@ -87,12 +90,12 @@ class CallTest(unittest.TestCase):
         seen = []
 
         def create(**kw):
-            seen.append(kw.get("extra_body"))
+            seen.append(kw.get("reasoning_effort"))
             return iter([chunk(content=next(answers), finish="stop")])
         self.client.chat = NS(completions=NS(create=create))
         got = REAL(self.items(["Content decay hurts old posts."]))
         self.assertEqual([p.node_id for p in got], ["n0"])
-        self.assertEqual(seen, [None, {"reasoning_effort": "low"}])
+        self.assertEqual(seen, ["medium", "low"])
 
     def test_answer_inside_an_unclosed_think_block_is_found(self):
         txt = ('<think>\nok so the anchor is content decay.\n{"proposals": [{"node_id": "n0", "operation": '
@@ -109,7 +112,7 @@ class CallTest(unittest.TestCase):
         self.assertNotIn("MUST LINK", prompt, "never forced")
         self.assertIn("only if this paragraph really discusses its subject", prompt)
 
-    def test_jevs_words_and_retry_feedback_reach_minimax(self):
+    def test_jevs_words_and_retry_feedback_reach_openai(self):
         n = LinkableNode(node_id="n1", text="Old pages slowly lose their search traffic.", tag_name="p")
         c = [Candidate(target_post_id=7, title="Content decay guide", url="https://s.com/decay/")]
         prompt = mm.build_batch_user_prompt([(n, c)], must_link={"n1"}, reword_first={"n1"},
@@ -172,7 +175,7 @@ class RewordCheckTest(unittest.TestCase):
         res, seen = self._run(0.9)
         self.assertEqual(seen[0][1:3], (self.PHRASE, "decaying content pages"))
         self.assertIn(">decaying content pages</a>", res.new_html)
-        self.assertTrue(any("MiniMax may only add a link" in r for _, r in res.rejected))
+        self.assertTrue(any("OpenAI may only add a link" in r for _, r in res.rejected))
 
     def test_jev_drops_a_bad_rewording(self):
         res, seen = self._run(0.2)
@@ -191,9 +194,9 @@ class RewordCheckTest(unittest.TestCase):
         self.assertNotIn("decaying content pages", res.new_html)
         self.assertTrue(any("adds" in r for _, r in res.rejected))
 
-    def test_paragraph_not_about_the_page_never_reaches_minimax(self):
+    def test_paragraph_not_about_the_page_never_reaches_openai(self):
         res, _ = self._run(0.9, about=0.2)
-        self.assertEqual(self.calls, [], "MiniMax wasn't asked to force it in")
+        self.assertEqual(self.calls, [], "OpenAI wasn't asked to force it in")
         self.assertTrue(any("doesn't really discuss" in r for _, r in res.rejected))
         res, _ = self._run(0.9, about=0.8)
         self.assertEqual(len(self.calls), 1)
@@ -228,6 +231,87 @@ class RewordCheckTest(unittest.TestCase):
         ins = j.spec["q0"]["instructions"]
         self.assertEqual((ins["original"], ins["reworded"]), ("pages losing traction", "decaying content pages"))
         self.assertIn("outline", ins["page"])
+
+
+class FakeOpenAI(BaseHTTPRequestHandler):
+    """Answers like OpenAI's API: refuses what reasoning models refuse, and a bad key or no credit."""
+    def log_message(self, *a):
+        pass
+
+    def fail(self, status, code, message):
+        body = json.dumps({"error": {"message": message, "type": code, "code": code, "param": None}}).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        kw = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.calls.append(kw)
+        if self.server.mode == "bad key":
+            return self.fail(401, "invalid_api_key", "Incorrect API key provided.")
+        if self.server.mode == "no credit":
+            return self.fail(429, "insufficient_quota", "You exceeded your current quota.")
+        if self.server.mode == "no model":
+            return self.fail(404, "model_not_found", "The model does not exist or you do not have access to it.")
+        if self.server.mode == "no reasoning" and "reasoning_effort" in kw:
+            return self.fail(400, "unsupported_parameter", "Unsupported parameter: 'reasoning_effort'.")
+        if "temperature" in kw or "max_tokens" in kw:
+            return self.fail(400, "unsupported_parameter", "Unsupported parameter.")
+        if "response_format" in kw and "json" not in json.dumps(kw["messages"]).lower():
+            return self.fail(400, "invalid_request_error", "'messages' must contain the word 'json'.")
+        nid = kw["messages"][1]["content"].split("--- NODE ")[1].split(" ---")[0]
+        text = json.dumps({"proposals": [{"node_id": nid, "operation": "INJECTION",
+                                          "new_anchor_text": "content decay", "target_post_id": 7}]})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for delta, finish in (({"role": "assistant", "content": ""}, None), ({"content": text[:30]}, None),
+                              ({"content": text[30:]}, None), ({}, "stop")):
+            self.wfile.write(b"data: " + json.dumps({
+                "id": "x", "object": "chat.completion.chunk", "created": 1, "model": kw["model"],
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+class OpenAITest(unittest.TestCase):
+    """The real `openai` package against FakeOpenAI."""
+    items = CallTest.items
+
+    def setUp(self):
+        self.api = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAI)
+        self.api.calls, self.api.mode = [], ""
+        threading.Thread(target=self.api.serve_forever, daemon=True).start()
+        old = mm._client, mm._takes_reasoning
+        mm._client = OpenAI(api_key="test", base_url=f"http://127.0.0.1:{self.api.server_port}/v1", max_retries=0)
+        mm._cache = {}
+
+        def undo():
+            mm._client, mm._takes_reasoning = old
+            self.api.shutdown()
+            self.api.server_close()
+        self.addCleanup(undo)
+
+    def test_a_request_openai_accepts(self):
+        got = REAL(self.items(["Content decay hurts old posts."]))
+        self.assertEqual([p.new_anchor_text for p in got], ["content decay"])
+        self.assertEqual(len(self.api.calls), 1, "accepted the first time")
+        self.assertEqual((self.api.calls[0]["model"], self.api.calls[0]["reasoning_effort"]), (mm.OPENAI_MODEL, "medium"))
+
+    def test_a_model_without_reasoning_works_too(self):
+        self.api.mode = "no reasoning"
+        self.assertEqual(len(REAL(self.items(["Content decay hurts old posts."]))), 1)
+        self.assertEqual(len(REAL(self.items(["Watch for content decay."]))), 1)
+        self.assertEqual(len(self.api.calls), 3, "the setting is only tried once")
+
+    def test_account_problems_stop_at_once_and_say_what_to_do(self):
+        for mode, words in (("bad key", "OPENAI_API_KEY"), ("no credit", "credit"), ("no model", mm.OPENAI_MODEL)):
+            self.api.mode, self.api.calls[:] = mode, []
+            with self.assertRaises(mm.AccountError) as e:
+                REAL(self.items(["Content decay hurts old posts."]))
+            self.assertIn(words, str(e.exception))
+            self.assertEqual(len(self.api.calls), 1, mode)
 
 
 if __name__ == "__main__":

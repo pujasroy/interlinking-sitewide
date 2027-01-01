@@ -696,7 +696,7 @@ def judge_punctuation(jev, items: List[Tuple[str, str, object]], stage: str = "t
 # --------------------------------------------------------------------------
 # How many words the anchor covers: Jev decides
 # --------------------------------------------------------------------------
-# The phrase that matched (or the words MiniMax picked) can be a word short or long of the
+# The phrase that matched (or the words OpenAI picked) can be a word short or long of the
 # real name: "during" where the name is "during opioid withdrawal", or "guide to content
 # refresh" where "content refresh" is the name. Options: the chosen words, and every span up
 # to ANCHOR_SHIFT words wider or narrower on either side - same sentence, no punctuation
@@ -777,7 +777,7 @@ def refine_anchors(jev, items: List[Dict]) -> List[Tuple[int, str]]:
 
 
 # --------------------------------------------------------------------------
-# MiniMax's rewordings: Jev checks each one
+# OpenAI's rewordings: Jev checks each one
 # --------------------------------------------------------------------------
 REWORD_CHECK = os.environ.get("REWORD_CHECK", "1") == "1"
 REWORD_KEEP = _f("REWORD_KEEP", "0.60")
@@ -819,7 +819,7 @@ def judge_rewordings(jev, items: List[Tuple[str, str, str, object]], stage: str 
 
 
 # --------------------------------------------------------------------------
-# Before MiniMax is asked to link a page in a paragraph: is the paragraph really about it?
+# Before OpenAI is asked to link a page in a paragraph: is the paragraph really about it?
 # --------------------------------------------------------------------------
 ABOUT_CHECK = os.environ.get("ABOUT_CHECK", "1") == "1"
 ABOUT_KEEP = _f("ABOUT_KEEP", "0.50")

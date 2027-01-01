@@ -4,7 +4,7 @@ jev_linker.py - step 4: decide which page each paragraph links to, using Jev.
 
 WHERE IT SITS
   pipeline.py calls select_targets() once per post. It returns one NodeDecision per
-  node: term links (phrase -> page), or a fallback page for MiniMax, or nothing.
+  node: term links (phrase -> page), or a fallback page for OpenAI, or nothing.
   Pages are only ever title + meta description (inventory.py) - no embeddings.
 
 TWO ROUTES
@@ -16,7 +16,7 @@ TWO ROUTES
        first plain mention to its introduction page.
   C  CLUSTER LINKS (TOPIC_PIPELINE=1) - cluster_linker.py
        every page of the post's subtopic + closely related broad-topic pages: on a phrase Jev already scored,
-       or in a paragraph Jev picks, where MiniMax must link (rewording <=6 words).
+       or in a paragraph Jev picks, where OpenAI must link (rewording <=6 words).
   B  FALLBACK (paragraphs no term covered, and any paragraph with a dead link)
        Stage 1  per SECTION (each H2 starts one; before the first H2 = the intro):
                 section text vs the whole inventory, groups of <=250 pages, one
@@ -28,7 +28,7 @@ TWO ROUTES
        Stage 3  per PARAGRAPH: one Noul per finalist (yes/no relevance) + one Choice
                 over finalists + "none" -> the pick.
        A fallback link needs relevance >= FALLBACK_MIN and may use at most
-       the anti-spam ceiling. MiniMax later writes its anchor.
+       the anti-spam ceiling. OpenAI later writes its anchor.
 
 JEV'S THREE ANSWER TYPES (core/jev_client.py)
   Choice  pick one option, with a probability per option
@@ -55,19 +55,19 @@ Settings (env vars):
                                                 per paragraph instead of two)
   JEV_STAGE1_GROUPS_PER_CALL 4                  Stage 1 groups per request
   JEV_STAGE2_K              10                  finalists per node
-  JEV_MAX_TARGETS           3                   pages per node handed to MiniMax
+  JEV_MAX_TARGETS           3                   pages per node handed to OpenAI
   JEV_KEEP / JEV_DROP       0.70 / 0.30         Noul thresholds (keep / review / drop)
   JEV_NONE_OVERRIDE         0.60                if Jev's pick is "none" with confidence below
                                                 this but a page scored "keep", use it (flagged)
   JEV_LINKS_PER_PAGE        1                   how many paragraphs may link the same page
   JEV_CONCURRENCY           8                   Jev calls in flight at once
   JEV_QUIET                 0                   1 = no progress lines
-  JEV_FALLBACK              1                   0 = term links only, no Stage 1-3 / MiniMax fallback
+  JEV_FALLBACK              1                   0 = term links only, no Stage 1-3 / OpenAI fallback
   FALLBACK_MIN              0.85                Stage 3 relevance a fallback page needs
   FALLBACK_SHARE            (unused)            used to cap fallback links; now every paragraph Jev is
                                                 very sure about is linked, up to the anti-spam ceiling
   FALLBACK_CUE_DROP         0.15                a pointer-phrase paragraph with no phrase link: this much lower
-                                                bar, first in line, and MiniMax must link the reference
+                                                bar, first in line, and OpenAI must link the reference
   JEV_LINK_HEADINGS         0                   1 = H3-H6 headings may get term links too
   CROWD...                  see term_linker.py  crowded spots are skipped by term AND fallback links
 
@@ -171,7 +171,7 @@ class NodeDecision:
     source: str = "fallback"            # "term" (term-first) or "fallback" (Stages 1-3)
     term_links: list = field(default_factory=list)   # term_linker.TermLink, verbatim anchors
     cue: bool = False                   # the paragraph points the reader at a page ("check out our guide on...")
-    # cluster pages MiniMax must link in this paragraph (cluster_linker; several may share one,
+    # cluster pages OpenAI must link in this paragraph (cluster_linker; several may share one,
     # next to the term links above)
     cluster_pages: list = field(default_factory=list)
     cluster_phrases: dict = field(default_factory=dict)   # page id -> the words Jev picked for it here
@@ -467,7 +467,7 @@ def assign_targets(decisions: Dict[str, NodeDecision], inv: Inventory,
             d.reason = ("Jev pick" if pid == d.pick else "next-best page (pick used elsewhere)") \
                 + f", relevance {r:.2f}"
 
-    # Extra options for MiniMax: other clear "keep" pages nobody was assigned,
+    # Extra options for OpenAI: other clear "keep" pages nobody was assigned,
     # each handed to one paragraph only, so they can't collide either.
     for nid, d in decisions.items():
         if d.target is None:
@@ -609,7 +609,7 @@ def select_targets(parsed, post_id: int, inv: Inventory, site_key: str,
          These become deterministic INJECTION edits.
       2. Fallback (Stages 1-3): paragraphs no term link covered, only kept
          when Jev is very sure (FALLBACK_MIN), up to the anti-spam ceiling
-         - these go to MiniMax for an anchor. Paragraphs with a
+         - these go to OpenAI for an anchor. Paragraphs with a
          dead link (force_node_ids) always go through it, for a repair page.
 
     Raises if Jev itself fails - pipeline.py then changes nothing.
@@ -781,19 +781,19 @@ def select_targets(parsed, post_id: int, inv: Inventory, site_key: str,
                             f'cluster: "{t.anchor}" -> {t.page.title} (fit {t.score:.2f})',
                             {t.page.id: t.score}, t.page.id, [t.page.id], sec_of[t.node_id], "term")
                     d.term_links.append(t)
-                for nid, page, fit in plan.minimax:
+                for nid, page, fit in plan.openai:
                     used[page.id] = used.get(page.id, 0) + 1
                     d = decisions.get(nid)
                     if d is None:
                         d = decisions[nid] = NodeDecision(
-                            nid, page, [page], fit, False, f"cluster: {page.title} (fit {fit:.2f}) - MiniMax writes the anchor",
+                            nid, page, [page], fit, False, f"cluster: {page.title} (fit {fit:.2f}) - OpenAI writes the anchor",
                             {page.id: fit}, page.id, [page.id], sec_of[nid], "cluster")
                     d.cluster_pages.append(page)
                     d.cluster_fit[page.id] = fit
                     if (nid, page.id) in plan.phrases:
                         d.cluster_phrases[page.id] = plan.phrases[(nid, page.id)]
                 stats.cluster_backups = dict(plan.backups)
-                stats.cluster_links = len(plan.term_links) + len(plan.minimax)
+                stats.cluster_links = len(plan.term_links) + len(plan.openai)
                 stats.cluster_note = plan.note
                 stats.cluster_targets = [{"url": t.page.url, "title": t.page.title, "kind": t.kind,
                                           "fit": round(t.fit, 3), "status": t.status, "node": t.node_id}
@@ -872,7 +872,7 @@ def select_targets(parsed, post_id: int, inv: Inventory, site_key: str,
                 # when Jev is very sure, best first, within the fallback cap
                 keep_ids = [nid for nid in fb if nid in force]
                 # a paragraph that points the reader somewhere ("check out our guide on X") but got
-                # no phrase link there: a lower bar, first in line, and MiniMax must link it
+                # no phrase link there: a lower bar, first in line, and OpenAI must link it
                 text_of_fb = {n.node_id: n.text for n in fb_nodes}
                 cue_ids = {nid for nid in fb if term_linker.cue_regions(text_of_fb.get(nid, ""))}
                 strong = sorted((d for nid, d in fb.items() if nid not in force and d.target is not None
@@ -907,7 +907,7 @@ def select_targets(parsed, post_id: int, inv: Inventory, site_key: str,
                         d.term_links = decisions[nid].term_links
                     decisions[nid] = d
                 stats.fallback_links = sum(1 for nid in keep_ids if nid not in force and fb[nid].target)
-                say(f"fallback -> {stats.fallback_links} extra picks for MiniMax")
+                say(f"fallback -> {stats.fallback_links} extra picks for OpenAI")
 
         for d in decisions.values():
             stats.nodes_considered += 1

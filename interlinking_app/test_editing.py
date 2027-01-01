@@ -5,8 +5,8 @@ test_editing.py - offline tests for the editing half of the pipeline (no APIs, n
   patcher.py     wrapping a phrase in a link even when it crosses inline tags
                  ("Our <strong>SEO</strong> tools"), and refusing edits it can't make safely
   validator.py   the same page is never linked twice in one run
-  llm_proposer_minimax.py
-                 the prompt MiniMax gets: candidate excerpts, surrounding-paragraph CONTEXT,
+  llm_proposer.py
+                 the prompt OpenAI gets: candidate excerpts, surrounding-paragraph CONTEXT,
                  existing links resolved to what their target page says now
 
 Run:  python3 -m unittest test_editing
@@ -16,7 +16,7 @@ import unittest
 
 from bs4 import BeautifulSoup
 
-from llm_proposer_minimax import build_batch_user_prompt
+from llm_proposer import build_batch_user_prompt
 from models import Candidate, ExistingLink, LinkableNode, LinkProposal, Operation
 from patcher import _relocate_anchor, _wrap_first_occurrence_in_link, phrase_is_patchable, relocate_is_patchable
 from validator import validate_all
@@ -145,7 +145,7 @@ class ValidatorTest(unittest.TestCase):
         self.assertIn("already linked", rejected[0][1])
 
 
-class MiniMaxPromptTest(unittest.TestCase):
+class OpenAIPromptTest(unittest.TestCase):
     def test_candidates_show_their_excerpt(self):
         node = LinkableNode(node_id="n0", text="Our SEO tools help beginners.")
         cands = [Candidate(target_post_id=1, title="Content Optimization Strategy", url="https://x/co",

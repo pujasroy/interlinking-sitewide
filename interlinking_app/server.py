@@ -19,10 +19,10 @@ Run locally (from the repo root):
 
 ENVIRONMENT (on the server - never in the browser)
   TYPESAFE_API_KEY    Jev (required)
-  MINIMAX_API_KEY     MiniMax (required)
+  OPENAI_API_KEY     OpenAI (required)
   APP_PASSWORD        optional; testers send it as the X-App-Password header
   MAX_PAGES_TO_FETCH  titles + metas fetched per site (default 1500)
-  DEMO_MOCK=1         offline demo: fake Jev, no MiniMax (free, meaningless picks)
+  DEMO_MOCK=1         offline demo: fake Jev, no OpenAI (free, meaningless picks)
 
 Everything learned about a site (inventory, titles, Jev answers, shortlists) is cached
 on disk, so a second run on the same site is faster and cheaper.
@@ -70,8 +70,8 @@ from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles      # noqa: E402
 from pydantic import BaseModel                   # noqa: E402
 
-if os.environ.get("DEMO_MOCK") == "1":            # no MiniMax calls in the offline demo
-    import llm_proposer_minimax as _mm
+if os.environ.get("DEMO_MOCK") == "1":            # no OpenAI calls in the offline demo
+    import llm_proposer as _mm
     _mm.propose_edits_for_nodes_batch = lambda nc, all_nodes_in_order=None, return_debug=False, **k: \
         ([], None, None) if return_debug else []
 
@@ -79,6 +79,7 @@ import copy                                       # noqa: E402
 import types                                      # noqa: E402
 
 import make_test_case as mtc                      # noqa: E402
+from llm_proposer import AccountError             # noqa: E402
 from site_pages import _BLOCKS, crawl_inventory, detect_page, find_sitemaps, site_root, wordpress_content  # noqa: E402,F401  (core/site_pages.py)
 import topic_engine                               # noqa: E402
 import topic_maps as tm                           # noqa: E402
@@ -104,7 +105,7 @@ app = FastAPI(title="Enfra internal-link refresh")
 
 # --------------------------------------------------------------------------
 # Progress: everything the engine prints while a job runs goes to THAT job's log - even from the
-# worker threads it starts (Jev / MiniMax requests in parallel). The job travels in a context
+# worker threads it starts (Jev / OpenAI requests in parallel). The job travels in a context
 # variable, and every thread pool copies the context into its threads (below), so two runs going
 # at once each see only their own lines.
 # --------------------------------------------------------------------------
@@ -270,7 +271,7 @@ def run_job(job: Job):
         CURRENT_JOB.set(job)
         try:
             _run(job)
-        except ValueError as exc:
+        except (ValueError, AccountError) as exc:
             job.error, job.status = str(exc), "error"
         except Exception as exc:
             traceback.print_exc()
@@ -410,17 +411,17 @@ def map_view(m: Dict, before: Optional[Dict] = None, post_url: str = "", stats=N
 
 def _why_not_linked(res, stats, r: Dict, st: str) -> str:
     """The real reason a cluster page that got a place has no link: the check that refused it,
-    MiniMax not answering for that paragraph, or MiniMax leaving the page out."""
+    OpenAI not answering for that paragraph, or OpenAI leaving the page out."""
     pid = sitemap_source.stable_id(r["url"])
     node = next((t.get("node") for t in stats.cluster_targets if mtc.norm(t["url"]) == mtc.norm(r["url"])), "")
     for p, why in (res.rejected if res is not None else []):
         if p.target_post_id == pid:
             words = p.generated_text or p.new_anchor_text or ""
             return f'"{words}" was refused: {why}'
-    if st == "minimax":
-        if node and node in (getattr(stats, "minimax_failed", None) or []):
-            return "MiniMax gave no answer for that paragraph (it timed out or answered garbled) - try again"
-        return "MiniMax found no words in the chosen paragraph it could link or reword for this page"
+    if st == "openai":
+        if node and node in (getattr(stats, "openai_failed", None) or []):
+            return "OpenAI gave no answer for that paragraph (it timed out or answered garbled) - try again"
+        return "OpenAI found no words in the chosen paragraph it could link or reword for this page"
     return "the phrase link was replaced by a stronger one in the same spot"
 
 
@@ -445,7 +446,7 @@ def cluster_view(stats, edits: List[Dict], res=None) -> Dict:
         elif st == "already linked":
             state, detail = "linked", ("the editor's link - kept as published" if KEEP_EDITOR_LINKS
                                        else "linked by the phrase match")
-        elif st in ("term", "minimax"):
+        elif st in ("term", "openai"):
             state, detail = "missed", _why_not_linked(res, stats, r, st)
         elif st == "no place found":
             state, detail = "missed", "no paragraph talks about what the page covers"
@@ -545,13 +546,13 @@ def link_post(job: Job, page: Dict, wp: PastedSite, host: str, before_map: Dict,
             route = "cluster"
             how = ("added as a \"Related:\" line after the paragraph - no words in the post could carry this link"
                    if op == "RELATED_LINE" else
-                   "MiniMax reworded a few words into the link" if op == "GENERATED_INJECTION" else
-                   "exact phrase already in the post" if phrase else "MiniMax linked words already in the post")
+                   "OpenAI reworded a few words into the link" if op == "GENERATED_INJECTION" else
+                   "exact phrase already in the post" if phrase else "OpenAI linked words already in the post")
         else:
             route = "paragraph"
-            how = ("MiniMax reworded a few words into the link" if op == "GENERATED_INJECTION" else
+            how = ("OpenAI reworded a few words into the link" if op == "GENERATED_INJECTION" else
                    "keyword match: the exact phrase names the page" if phrase else
-                   "intent match: the paragraph is about the page (MiniMax chose the words)")
+                   "intent match: the paragraph is about the page (OpenAI chose the words)")
         edits.append({"operation": op, "anchor": e.new_anchor_text, "url": e.new_href, "route": route, "how": how,
                       "node": e.node_id,
                       "page_title": target.get("title", ""), "page_type": target.get("page_type", ""),
@@ -790,7 +791,7 @@ def link_site_page(job: Job, s: types.SimpleNamespace, entry: Dict, min_words: i
     return {"url": entry["url"], "title": entry["title"], "suggestions": edits, "existing_links": len(original),
             "after_html": job.result["after_html"], "after_html_clean": job.result["after_html_clean"],
             "notes": job.result["notes"], "cluster": job.result["cluster"].get("note", ""),
-            "incomplete": bool(stats and getattr(stats, "minimax_failed", None)),
+            "incomplete": bool(stats and getattr(stats, "openai_failed", None)),
             "jev_cost": stats.cost if stats else 0.0}
 
 

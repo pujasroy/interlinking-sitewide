@@ -139,7 +139,7 @@
   }
 
   const time = (min) => (min < 1 ? "under a minute" : min < 90 ? `about ${plural(min, "minute")}` : `about ${plural(Math.round(min / 60), "hour")}`);
-  const cost = (e) => `about $${e.jev_cost.toFixed(2)} for Jev, plus MiniMax`;
+  const cost = (e) => `about $${e.jev_cost.toFixed(2)} for Jev, plus OpenAI`;
 
   function render(s) {
     state.last = s;

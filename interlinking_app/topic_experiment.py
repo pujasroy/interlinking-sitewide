@@ -10,7 +10,7 @@ QUESTION IT ANSWERED
   not as a filter.
 
 STEPS (each saves its result under topic_test/ and is skipped when the file exists)
-  names   MiniMax proposes broad topics + subtopics from page titles -> <site>/topics.json
+  names   OpenAI proposes broad topics + subtopics from page titles -> <site>/topics.json
   sort    Jev puts every page in a broad topic, then subtopic(s)    -> <site>/pages.json
   score   Jev rates every topic against post / section / paragraph  -> posts/<post>.json
   report  free: coverage of editor links, labelled links, cost       -> report.json
@@ -62,7 +62,7 @@ for _d in sorted(os.listdir(_RUNS)) if os.path.isdir(_RUNS) else []:
         POSTS.append((os.path.join(_RUNS, _d), None))
 
 MAX_SUBTOPICS = 120     # per site
-NAMING_SAMPLE = 1500     # titles MiniMax reads when naming (Jev still sorts every page)
+NAMING_SAMPLE = 1500     # titles OpenAI reads when naming (Jev still sorts every page)
 SECOND_BROAD = 0.30      # a page also joins its 2nd broad topic at this Choice probability
 SUB_KEEP = 0.25          # ... and each subtopic at this probability (the top one always)
 WORKERS = 8
@@ -128,7 +128,7 @@ def topic_label(t) -> str:
 
 
 # ==========================================================================
-# 1. names (MiniMax)
+# 1. names (OpenAI)
 # ==========================================================================
 NAMING_SYSTEM = """You organise a website's pages into topical clusters for internal linking.
 Return JSON only: {"topics": [{"name": "...", "subtopics": [{"name": "...", "about": "...", "not_for": "..."}]}]}
@@ -151,7 +151,7 @@ def name_topics(site: str, pages) -> dict:
     n_sub = max(8, min(MAX_SUBTOPICS, round(len(pages) / 6)))
     if have and len(have["topics"]) <= n_sub * 1.3:
         return have
-    import llm_proposer_minimax as mm
+    import llm_proposer as mm
     rows = [p for p in pages.values() if p.get("type") not in SKIP_TYPES and p["title"]]
     random.Random(7).shuffle(rows)
     rows = rows[:NAMING_SAMPLE]
@@ -176,8 +176,8 @@ def name_topics(site: str, pages) -> dict:
                          + json.dumps(data, ensure_ascii=False))
         topics = flat(data)
     out = {"site": site, "pages_read": len(rows), "broad": sorted({t["broad"] for t in topics}), "topics": topics,
-           "minimax_seconds": round(time.time() - t0, 1),
-           "minimax_tokens": getattr(getattr(resp, "usage", None), "total_tokens", None)}
+           "openai_seconds": round(time.time() - t0, 1),
+           "openai_tokens": getattr(getattr(resp, "usage", None), "total_tokens", None)}
     os.makedirs(os.path.dirname(path), exist_ok=True)
     save(path, out)
     print(f"  {site}: {len(out['broad'])} broad topics, {len(topics)} subtopics")

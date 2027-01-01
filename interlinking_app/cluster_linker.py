@@ -29,13 +29,13 @@ HOW EACH MISSING ONE GETS LINKED
      ordinary term link, because membership of the cluster is already strong evidence.
      -> an INJECTION on that phrase (no LLM).
   b  no phrase names it: one Jev Choice picks the paragraph where it fits best ("none"
-     allowed); MiniMax then links words there, or rewords at most 6 words into an anchor
+     allowed); OpenAI then links words there, or rewords at most 6 words into an anchor
      (GENERATED_INJECTION, always marked for human review).
   A calm spot is tried first (crowding / 2 links per paragraph); if none fits, the link stacks
-  rather than being dropped. Several cluster pages may share a paragraph - MiniMax links them all.
+  rather than being dropped. Several cluster pages may share a paragraph - OpenAI links them all.
 
 MAIN NAMES
-  plan_cluster(...) -> ClusterPlan   targets, new term links, paragraphs for MiniMax, a note
+  plan_cluster(...) -> ClusterPlan   targets, new term links, paragraphs for OpenAI, a note
 
 SETTINGS (environment)
   CLUSTER_LINKS         1     0 = off (topic order still runs)
@@ -66,7 +66,7 @@ BROAD_RATED = int(_f("CLUSTER_BROAD_RATED", "200"))
 WORDS_PER_LINK = _f("CLUSTER_WORDS_PER_LINK", "50")
 TERM_MIN = _f("CLUSTER_TERM_MIN", "0.40")
 # Jev picks the exact words for a cluster page in its paragraph; when they already work as the
-# anchor (this fit or more), they're linked as they are - no MiniMax at all
+# anchor (this fit or more), they're linked as they are - no OpenAI at all
 PHRASE_DIRECT = _f("CLUSTER_PHRASE_DIRECT", "0.60")
 PHRASE_OPTIONS = 150             # candidate phrases per paragraph shown to Jev
 MAX_PARAGRAPH_OPTIONS = 120      # a Jev Choice takes up to 254 options; long posts are cut here
@@ -79,7 +79,7 @@ class ClusterTarget:
     page: object                 # inventory Page
     kind: str                    # "hub" | "spoke" (same subtopic) | "broad" (same broad topic)
     fit: float                   # Jev: closely related to the post (0-1)
-    status: str = "missing"      # "already linked" | "term" | "minimax" | "no place found"
+    status: str = "missing"      # "already linked" | "term" | "openai" | "no place found"
     node_id: str = ""
 
 
@@ -87,7 +87,7 @@ class ClusterTarget:
 class ClusterPlan:
     targets: List[ClusterTarget] = field(default_factory=list)
     term_links: List = field(default_factory=list)                         # TermLink objects to add
-    minimax: List[Tuple[str, object, float]] = field(default_factory=list)  # (node_id, page, fit); a node may repeat
+    openai: List[Tuple[str, object, float]] = field(default_factory=list)  # (node_id, page, fit); a node may repeat
     phrases: Dict[Tuple[str, int], str] = field(default_factory=dict)       # (node_id, page id) -> words Jev picked
     backups: Dict[int, Tuple[str, str]] = field(default_factory=dict)       # page id -> (2nd paragraph, its words)
     note: str = ""
@@ -384,7 +384,7 @@ def plan_cluster(jev, st, inv, post_id: int, post_title: str, nodes, linkable, c
             continue
         missing.append(t)
 
-    # no phrase names it: Jev picks a paragraph, MiniMax writes (or rewords) the anchor there.
+    # no phrase names it: Jev picks a paragraph, OpenAI writes (or rewords) the anchor there.
     # Calm paragraphs first, all in one request; pages that fit none of them get a second
     # request over every paragraph (the link stacks rather than goes).
     options = [n for n in linkable if n.node_id != opening
@@ -399,7 +399,7 @@ def plan_cluster(jev, st, inv, post_id: int, post_title: str, nodes, linkable, c
     by_node = {n.node_id: n for n in nodes}
 
     # Jev picks the words in each chosen paragraph (and the runner-up), then rates them as an anchor:
-    # good enough -> linked as they are; otherwise MiniMax rewords exactly those words
+    # good enough -> linked as they are; otherwise OpenAI rewords exactly those words
     items = [(t.page, by_node[nid], spans.get(nid, []) + link_spans_of(by_node[nid]))
              for t in missing for nid in picks.get(t.page.id, [])[:2] if nid in by_node]
     words = _pick_phrases(jev, post_state, items) if items else {}
@@ -422,8 +422,8 @@ def plan_cluster(jev, st, inv, post_id: int, post_title: str, nodes, linkable, c
             t.status, t.node_id = "term", nid
             continue
         note_link(nid)
-        t.status, t.node_id = "minimax", nid
-        plan.minimax.append((nid, t.page, t.fit))
+        t.status, t.node_id = "openai", nid
+        plan.openai.append((nid, t.page, t.fit))
         if w and not taken(nid, w[0], w[0] + len(w[1])):
             plan.phrases[(nid, t.page.id)] = w[1]
         if len(ranked) > 1 and ranked[1] in by_node and ok_node(ranked[1]):
@@ -433,10 +433,10 @@ def plan_cluster(jev, st, inv, post_id: int, post_title: str, nodes, linkable, c
     role = "hub" if is_hub else "spoke"
     sub_names = ", ".join(st.topics[s]["name"] for s in st.subs_of.get(post_id, []))
     counts = {k: sum(1 for t in plan.targets if t.status == k)
-              for k in ("already linked", "term", "minimax", "no place found")}
+              for k in ("already linked", "term", "openai", "no place found")}
     n_broad = sum(1 for t in plan.targets if t.kind == "broad")
     plan.note = (f"post is a {role} of: {sub_names}; {len(pages)} subtopic pages + {n_broad} closely related "
                  f"broad-topic pages aimed for (cap {cap}), {len(plan.targets)} targets "
                  f"({counts['already linked']} already linked, {counts['term']} by phrase, "
-                 f"{counts['minimax']} to MiniMax, {counts['no place found']} no place found)")
+                 f"{counts['openai']} to OpenAI, {counts['no place found']} no place found)")
     return plan

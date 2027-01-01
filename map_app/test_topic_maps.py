@@ -1,7 +1,7 @@
 """
 test_topic_maps.py - offline tests for topic_maps.py (map building and page scoring).
 ======================================================================================
-Fake Jev, no MiniMax, no network, no cost.
+Fake Jev, no OpenAI, no network, no cost.
 
     python3 -m unittest test_topic_maps
 """
@@ -82,7 +82,7 @@ class TopicMapsTest(unittest.TestCase):
         self.assertIsNotNone(tm.load_page("example.com", out["id"]))
         self.assertIn(out["id"], tm.scored_pages("example.com"))
 
-    def test_minimax_answer_is_streamed_and_retried(self):
+    def test_openai_answer_is_streamed_and_retried(self):
         import types
         answer = '<think>hmm</think>{"topics": [{"name": "Content", "subtopics": [{"name": "Content refresh", "about": "' + "a" * 250 + '", "not_for": "b"}]}]}'
         calls = []
@@ -99,12 +99,15 @@ class TopicMapsTest(unittest.TestCase):
             return iter([chunk(None, "thinking...")] + [chunk(answer[i:i + 7]) for i in range(0, len(answer), 7)])
         client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))
         client.with_options = lambda **kw: client
-        mm = types.SimpleNamespace(_get_client=lambda: client, MINIMAX_MODEL="m", _MAX_OUTPUT_TOKENS=100)
+        import llm_proposer as real
+        mm = types.SimpleNamespace(_get_client=lambda: client, OPENAI_MODEL="m", _MAX_OUTPUT_TOKENS=100,
+                                   request_settings=real.request_settings, account_error=real.account_error,
+                                   refused_reasoning=real.refused_reasoning)
         job = tm.MapJob("map", "example.com", "")
         orig = tm.time.sleep
         tm.time.sleep = lambda s: None
         try:
-            text = tm._stream_minimax(mm, "prompt", job)
+            text = tm._stream_openai(mm, "prompt", job)
         finally:
             tm.time.sleep = orig
         self.assertEqual(text, json.loads(answer.split("</think>")[1]), "parsed from the streamed pieces")
@@ -155,8 +158,8 @@ class TopicMapsTest(unittest.TestCase):
         self.assertEqual(c.post("/api/jobs", json={"html": "x"}).status_code, 405, "no link-refresh API here")
 
 
-class MiniMaxReplyTest(unittest.TestCase):
-    """MiniMax's reply shapes: the topic list in the answer, only in its thinking, or missing."""
+class OpenAIReplyTest(unittest.TestCase):
+    """OpenAI's reply shapes: the topic list in the answer, only in its thinking, or missing."""
 
     def _mm(self, replies):
         import types
@@ -175,7 +178,10 @@ class MiniMaxReplyTest(unittest.TestCase):
                 return iter([chunk(reasoning=r.get("thinking", "")), chunk(content=r.get("answer", ""), finish="stop")])
         client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=Completions()),
                                        with_options=lambda **k: client)
-        mm = types.SimpleNamespace(_get_client=lambda: client, MINIMAX_MODEL="m", _MAX_OUTPUT_TOKENS=100)
+        import llm_proposer as real
+        mm = types.SimpleNamespace(_get_client=lambda: client, OPENAI_MODEL="m", _MAX_OUTPUT_TOKENS=100,
+                                   request_settings=real.request_settings, account_error=real.account_error,
+                                   refused_reasoning=real.refused_reasoning)
         return mm, calls
 
     def setUp(self):
@@ -186,21 +192,21 @@ class MiniMaxReplyTest(unittest.TestCase):
 
     def test_list_in_the_answer(self):
         mm, calls = self._mm([{"answer": 'Sure: {"topics": [{"name": "SEO"}]}'}])
-        self.assertEqual(tm._stream_minimax(mm, "p", tm.MapJob("map", "x", ""))["topics"][0]["name"], "SEO")
+        self.assertEqual(tm._stream_openai(mm, "p", tm.MapJob("map", "x", ""))["topics"][0]["name"], "SEO")
 
     def test_list_only_in_the_thinking(self):
         mm, calls = self._mm([{"thinking": 'final: {"topics": [{"name": "GEO"}]}', "answer": ""}])
-        self.assertEqual(tm._stream_minimax(mm, "p", tm.MapJob("map", "x", ""))["topics"][0]["name"], "GEO")
+        self.assertEqual(tm._stream_openai(mm, "p", tm.MapJob("map", "x", ""))["topics"][0]["name"], "GEO")
 
     def test_empty_answer_is_retried_with_less_thinking(self):
         mm, calls = self._mm([{"answer": ""}, {"answer": '{"topics": []}'}])
-        self.assertEqual(tm._stream_minimax(mm, "p", tm.MapJob("map", "x", "")), {"topics": []})
-        self.assertEqual(calls[1].get("extra_body"), {"reasoning_effort": "low"})
+        self.assertEqual(tm._stream_openai(mm, "p", tm.MapJob("map", "x", "")), {"topics": []})
+        self.assertEqual(calls[1].get("reasoning_effort"), "low")
 
     def test_never_a_list_says_what_came_back(self):
         mm, _ = self._mm([{"answer": "Sorry, I can't."}, ConnectionError("x"), {"answer": ""}])
         with self.assertRaises(ValueError) as e:
-            tm._stream_minimax(mm, "p", tm.MapJob("map", "x", ""))
+            tm._stream_openai(mm, "p", tm.MapJob("map", "x", ""))
         self.assertIn("didn't return the list", str(e.exception))
         self.assertNotIn("Expecting value", str(e.exception))
 

@@ -8,7 +8,7 @@ footers and CTA buttons), removes its current internal links, and shows two part
    it (zoomed on its broad topic; a new subtopic is drawn dashed). Below it, the post's
    cluster: every other page of its subtopic, linked or not, and why.
 2. **Before and after:** the post with no internal links, and refreshed. Blue links are
-   **cluster links** (the post's own hub and spokes; MiniMax rewords up to 6 words where no
+   **cluster links** (the post's own hub and spokes; OpenAI rewords up to 6 words where no
    words fit), green links are **paragraph matches** (any other page a paragraph names or is
    about). Lists under the panes give every link and how it was made.
 
@@ -24,7 +24,7 @@ cd interlinking_app
 uvicorn server:app --port 8000
 ```
 Open http://localhost:8000. The keys come from the `.env` in the top folder (TYPESAFE_API_KEY,
-MINIMAX_API_KEY). Free offline demo with simulated picks: `DEMO_MOCK=1 uvicorn server:app --port 8000`.
+OPENAI_API_KEY). Free offline demo with simulated picks: `DEMO_MOCK=1 uvicorn server:app --port 8000`.
 
 ## What's in this folder
 
@@ -43,11 +43,11 @@ The map logic it uses lives in `../map_app/topic_maps.py`; code both apps share 
 
 The **interlinking** service in the top folder's `render.yaml`: Docker, **Starter** instance,
 a 1 GB disk mounted at `/data`, and the environment `APP_DIR=interlinking_app`, `ENGINE_DATA=/data`,
-`TYPESAFE_API_KEY`, `MINIMAX_API_KEY` and (recommended, so strangers can't spend your credits)
+`TYPESAFE_API_KEY`, `OPENAI_API_KEY` and (recommended, so strangers can't spend your credits)
 `APP_PASSWORD`. Health check path: `/api/config`.
 
 Everything the app learns goes on the disk (`ENGINE_DATA`, see `../core/data_dir.py`): each site's
-page list and titles, its topical map, every Jev and MiniMax answer, and every run. A second refresh
+page list and titles, its topical map, every Jev and OpenAI answer, and every run. A second refresh
 on a site reuses all of it - only a newly published post is placed into the map (and a new subtopic
 made if nothing fits) - and that holds for every user, across restarts and deploys.
 

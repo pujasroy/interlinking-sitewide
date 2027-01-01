@@ -13,7 +13,7 @@ Run locally (from this folder, with the keys in ../.env):
 
 ENVIRONMENT (on the server - never in the browser)
   TYPESAFE_API_KEY    Jev (required)
-  MINIMAX_API_KEY     MiniMax names the topics (required)
+  OPENAI_API_KEY     OpenAI names the topics (required)
   APP_PASSWORD        optional; testers send it as the X-App-Password header
   MAPS_DIR            where maps are saved (default <data folder>/maps)
   MAX_PAGES_TO_FETCH  titles + metas fetched per site (default 1500)

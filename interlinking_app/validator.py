@@ -4,7 +4,7 @@ validator.py - step 6: accept or reject every proposed edit, with plain code.
 
 WHERE IT SITS
   pipeline.py runs validate_all() on every proposal (term links, dead-link fixes,
-  MiniMax edits) before anything reaches patcher.py. No LLM here, so nothing here
+  OpenAI edits) before anything reaches patcher.py. No LLM here, so nothing here
   can hallucinate.
 
 WHAT IT CHECKS
@@ -87,7 +87,7 @@ _OPS_WITH_GENERATED_TEXT = (
 # separate name (not just calling _check_anchor_length again) so the
 # rejection message is accurate about which field failed.
 GENERATED_MIN_WORDS = MIN_ANCHOR_WORDS
-GENERATED_MAX_WORDS = 8          # a MiniMax rewording stays short (titles may be longer: MAX_ANCHOR_WORDS)
+GENERATED_MAX_WORDS = 8          # a OpenAI rewording stays short (titles may be longer: MAX_ANCHOR_WORDS)
 
 
 class RejectionError(Exception):

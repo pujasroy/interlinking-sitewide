@@ -1,5 +1,5 @@
 """
-test_site_run.py - a whole website (site_run.py), offline: a small made-up site, fake Jev, no MiniMax.
+test_site_run.py - a whole website (site_run.py), offline: a small made-up site, fake Jev, no OpenAI.
     python3 -m unittest test_site_run
 """
 import csv
@@ -15,6 +15,7 @@ os.environ["ENGINE_DATA"] = tempfile.mkdtemp()
 os.environ["DEMO_MOCK"] = "1"
 import _paths  # noqa: E402,F401
 import jev_client  # noqa: E402
+from llm_proposer import AccountError  # noqa: E402
 import server  # noqa: E402
 import site_pages  # noqa: E402
 import site_run  # noqa: E402
@@ -185,6 +186,23 @@ class SiteRunTest(unittest.TestCase):
         self.assertEqual(s["status"], "stopped")
         self.assertIn("no credit", s["error"])
         self.assertGreater(s["totals"]["left"], 0)
+
+    def test_no_credit_stops_the_run_at_the_first_page(self):
+        calls, real = [], server.SITE_ENGINE.link_page
+
+        def no_credit(*args):
+            calls.append(1)
+            raise AccountError("The OpenAI account has no credit left.")
+        server.SITE_ENGINE.link_page = no_credit
+        sid = self.begin()
+        s = self.wait(sid, "stopped", "done")
+        self.assertEqual(s["status"], "stopped")
+        self.assertIn("no credit left. Then press Continue", s["error"])
+        self.assertLessEqual(len(calls), server.SITE_ENGINE.parallel)
+        server.SITE_ENGINE.link_page = real          # the account was topped up
+        self.assertEqual(self.api.post(f"/api/sites/{sid}/start", json={}).status_code, 200)
+        s = self.wait(sid, "stopped", "done")
+        self.assertEqual((s["status"], s["error"]), ("done", ""))
 
     def test_site_that_cannot_be_read_keeps_the_last_results(self):
         sid = self.begin()

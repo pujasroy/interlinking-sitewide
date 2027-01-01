@@ -21,7 +21,7 @@ WRITES (into the case folder)
   report_<label>_score.csv   every real link: hit / miss and why, every extra link
 
 Always a dry run: the case's seed.json is served in memory (CaseWP), nothing is written
-anywhere else. Needs TYPESAFE_API_KEY and MINIMAX_API_KEY (environment or .env);
+anywhere else. Needs TYPESAFE_API_KEY and OPENAI_API_KEY (environment or .env);
 JEV_MOCK=1 runs offline (free, meaningless picks).
 """
 from __future__ import annotations

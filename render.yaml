@@ -4,7 +4,7 @@
 #   sitewide-interlinking   interlinking_app/: one post, or a whole website (/site)
 #
 # On the paid STARTER plan (~$7/month) with a 1 GB disk (~$0.25/month) at /data: it never sleeps, and
-# everything it learns - pages and titles, topical maps, every Jev and MiniMax answer, saved runs - is
+# everything it learns - pages and titles, topical maps, every Jev and OpenAI answer, saved runs - is
 # kept on the disk (ENGINE_DATA=/data, see core/data_dir.py). A website run takes from minutes to many
 # hours, so it needs a server that stays on; after a restart or deploy, press Continue.
 services:
@@ -24,7 +24,7 @@ services:
         value: /data
       - key: TYPESAFE_API_KEY
         sync: false
-      - key: MINIMAX_API_KEY
+      - key: OPENAI_API_KEY
         sync: false
       - key: APP_PASSWORD
         sync: false

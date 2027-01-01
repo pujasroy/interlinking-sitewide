@@ -10,10 +10,10 @@ section and each paragraph, and where the page's current internal links point.
 |---|---|
 | `server.py` | the server (FastAPI) |
 | `web/` | the page: `index.html`, `app.js`, `style.css`, `d3.min.js`, and `netlify.toml` for Netlify |
-| `topic_maps.py` | the map logic: read the site, MiniMax names the topics, Jev sorts the pages, page roles, placing new pages, scoring a page |
+| `topic_maps.py` | the map logic: read the site, OpenAI names the topics, Jev sorts the pages, page roles, placing new pages, scoring a page |
 | `test_topic_maps.py` | offline tests: `python3 -m unittest` (from this folder) |
 
-Code it shares with the interlinking app (Jev client, reading a site, parser, MiniMax client) is
+Code it shares with the interlinking app (Jev client, reading a site, parser, OpenAI client) is
 in `../core/`. The interlinking app uses this folder's `topic_maps.py` too.
 
 ## Run it on your laptop
@@ -27,7 +27,7 @@ uvicorn server:app --port 8001
 Open http://localhost:8001. Same `.env` keys (top folder) as the interlinking app.
 
 - **Build a map:** enter a domain. The server reads the sitemap and up to
-  `MAX_PAGES_TO_FETCH` page titles, MiniMax names the topics, and Jev sorts every page
+  `MAX_PAGES_TO_FETCH` page titles, OpenAI names the topics, and Jev sorts every page
   (up to `MAP_MAX_PAGES`, default 6000). That's a few minutes once per site. The map is
   saved in `MAPS_DIR` (default `maps/` in the top folder).
 - **Score a page:** pick any page in the left list and press "Score this page". Jev rates
@@ -38,7 +38,7 @@ Open http://localhost:8001. Same `.env` keys (top folder) as the interlinking ap
 ## Deploy: Render (server) + Netlify (page)
 
 1. **Render:** (original repo: the **topic-maps** service; here add your own service with `APP_DIR=map_app`) Docker,
-   `APP_DIR=map_app`, plus `TYPESAFE_API_KEY`, `MINIMAX_API_KEY` and `APP_PASSWORD`.
+   `APP_DIR=map_app`, plus `TYPESAFE_API_KEY`, `OPENAI_API_KEY` and `APP_PASSWORD`.
    Health check path: `/api/config`.
 2. **Netlify:** the site is connected to the GitHub repo with **Base directory** `map_app/web`
    (no build command). `web/netlify.toml` forwards every `/api/...` call to
